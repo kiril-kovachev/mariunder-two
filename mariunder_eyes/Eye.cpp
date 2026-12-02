@@ -29,7 +29,7 @@ Eye::Eye(Face& face) : _face(face) {
 }
 
 void Eye::ChainOperators() {
-    Transition.Origin = &Config;
+    Transition.Output = &Config;
     Transformation.Input = &Config;
     InertiaTransformation.Input = &(Transformation.Output);  // Inertia comes after regular transformation
     Variation1.Input = &(InertiaTransformation.Output);
@@ -52,32 +52,23 @@ void Eye::Draw() {
     EyeDrawer::Draw(CenterX, CenterY, FinalConfig);
 }
 
-void Eye::ApplyPreset(const EyeConfig config) {
-    Config.OffsetX = this->IsMirrored ? -config.OffsetX : config.OffsetX;
-    Config.OffsetY = -config.OffsetY;
-    Config.Height = config.Height;
-    Config.Width = config.Width;
-    Config.Slope_Top = this->IsMirrored ? config.Slope_Top : -config.Slope_Top;
-    Config.Slope_Bottom = this->IsMirrored ? config.Slope_Bottom : -config.Slope_Bottom;
-    Config.Radius_Top = config.Radius_Top;
-    Config.Radius_Bottom = config.Radius_Bottom;
-    Config.Inverse_Radius_Top = config.Inverse_Radius_Top;
-    Config.Inverse_Radius_Bottom = config.Inverse_Radius_Bottom;
+// Convert a preset (written for the right eye, +Y = up) into this eye's screen space:
+// flip Y, and mirror X offset and slopes for the left eye
+EyeConfig Eye::ToEyeSpace(const EyeConfig& config) const {
+    EyeConfig c = config;
+    c.OffsetX = IsMirrored ? -config.OffsetX : config.OffsetX;
+    c.OffsetY = -config.OffsetY;
+    c.Slope_Top = IsMirrored ? config.Slope_Top : -config.Slope_Top;
+    c.Slope_Bottom = IsMirrored ? config.Slope_Bottom : -config.Slope_Bottom;
+    return c;
+}
 
-    Transition.Animation.Restart();
+void Eye::ApplyPreset(const EyeConfig config) {
+    // Instant change. (Previously this set Config but left the transition's target alone,
+    // so the eye animated straight back to the old shape.)
+    Transition.Snap(ToEyeSpace(config));
 }
 
 void Eye::TransitionTo(const EyeConfig config) {
-    Transition.Destin.OffsetX = this->IsMirrored ? -config.OffsetX : config.OffsetX;
-    Transition.Destin.OffsetY = -config.OffsetY;
-    Transition.Destin.Height = config.Height;
-    Transition.Destin.Width = config.Width;
-    Transition.Destin.Slope_Top = this->IsMirrored ? config.Slope_Top : -config.Slope_Top;
-    Transition.Destin.Slope_Bottom = this->IsMirrored ? config.Slope_Bottom : -config.Slope_Bottom;
-    Transition.Destin.Radius_Top = config.Radius_Top;
-    Transition.Destin.Radius_Bottom = config.Radius_Bottom;
-    Transition.Destin.Inverse_Radius_Top = config.Inverse_Radius_Top;
-    Transition.Destin.Inverse_Radius_Bottom = config.Inverse_Radius_Bottom;
-
-    Transition.Animation.Restart();
+    Transition.Begin(ToEyeSpace(config));
 }

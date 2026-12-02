@@ -27,16 +27,16 @@ void EyeVariation::Update() {
 }
 
 void EyeVariation::Apply(float t) {
-    Output.OffsetX = Input->OffsetX + Values.OffsetX * t;
-    Output.OffsetY = Input->OffsetY + Values.OffsetY * t;
-    Output.Height = Input->Height + Values.Height * t;
-    Output.Width = Input->Width + Values.Width * t;
+    Output.OffsetX = RoundPx(Input->OffsetX + Values.OffsetX * t);
+    Output.OffsetY = RoundPx(Input->OffsetY + Values.OffsetY * t);
+    Output.Height = RoundPx(Input->Height + Values.Height * t);
+    Output.Width = RoundPx(Input->Width + Values.Width * t);
     Output.Slope_Top = Input->Slope_Top + Values.Slope_Top * t;
     Output.Slope_Bottom = Input->Slope_Bottom + Values.Slope_Bottom * t;
-    Output.Radius_Top = Input->Radius_Top + Values.Radius_Top * t;
-    Output.Radius_Bottom = Input->Radius_Bottom + Values.Radius_Bottom * t;
-    Output.Inverse_Radius_Top = Input->Inverse_Radius_Top + Values.Inverse_Radius_Top * t;
-    Output.Inverse_Radius_Bottom = Input->Inverse_Radius_Bottom + Values.Inverse_Radius_Bottom * t;
-    Output.Inverse_Offset_Top = Input->Inverse_Offset_Top + Values.Inverse_Offset_Top * t;
-    Output.Inverse_Offset_Bottom = Input->Inverse_Offset_Bottom + Values.Inverse_Offset_Bottom * t;
+    Output.Radius_Top = RoundPx(Input->Radius_Top + Values.Radius_Top * t);
+    Output.Radius_Bottom = RoundPx(Input->Radius_Bottom + Values.Radius_Bottom * t);
+    Output.Inverse_Radius_Top = RoundPx(Input->Inverse_Radius_Top + Values.Inverse_Radius_Top * t);
+    Output.Inverse_Radius_Bottom = RoundPx(Input->Inverse_Radius_Bottom + Values.Inverse_Radius_Bottom * t);
+    Output.Inverse_Offset_Top = RoundPx(Input->Inverse_Offset_Top + Values.Inverse_Offset_Top * t);
+    Output.Inverse_Offset_Bottom = RoundPx(Input->Inverse_Offset_Bottom + Values.Inverse_Offset_Bottom * t);
 }

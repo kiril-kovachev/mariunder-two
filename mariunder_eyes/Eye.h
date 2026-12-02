@@ -24,6 +24,7 @@ protected:
 
     void Update();
     void ChainOperators();
+    EyeConfig ToEyeSpace(const EyeConfig& config) const;
 
 public:
     Eye(Face& face);

@@ -20,10 +20,10 @@ void EyeTransformation::Update() {
 }
 
 void EyeTransformation::Apply() {
-    Output.OffsetX = Input->OffsetX + Current.MoveX;
-    Output.OffsetY = Input->OffsetY - Current.MoveY;
-    Output.Width = Input->Width * Current.ScaleX;
-    Output.Height = Input->Height * Current.ScaleY;
+    Output.OffsetX = RoundPx(Input->OffsetX + Current.MoveX);
+    Output.OffsetY = RoundPx(Input->OffsetY - Current.MoveY);
+    Output.Width = RoundPx(Input->Width * Current.ScaleX);
+    Output.Height = RoundPx(Input->Height * Current.ScaleY);
 
     Output.Slope_Top = Input->Slope_Top;
     Output.Slope_Bottom = Input->Slope_Bottom;

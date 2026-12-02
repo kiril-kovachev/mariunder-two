@@ -33,4 +33,10 @@ struct EyeConfig {
     int16_t Inverse_Offset_Bottom = 0;
 };
 
+// Round to the nearest pixel. Plain float->int16 conversion truncates toward zero, which
+// makes animations stall and step unevenly (e.g. -0.9..0.9 all collapse to 0).
+inline int16_t RoundPx(float v) {
+    return (int16_t)(v >= 0.0f ? v + 0.5f : v - 0.5f);
+}
+
 #endif // EYE_CONFIG_H
