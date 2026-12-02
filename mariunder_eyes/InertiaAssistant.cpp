@@ -5,6 +5,11 @@
 #include "InertiaAssistant.h"
 #include "Face.h"
 
+// Set to 1 to log inertia physics to Serial (noisy - slows the render loop)
+#ifndef INERTIA_DEBUG
+#define INERTIA_DEBUG 0
+#endif
+
 InertiaAssistant::InertiaAssistant(Face& face)
     : _face(face),
       _motionManager(nullptr),
@@ -115,6 +120,7 @@ void InertiaAssistant::Update() {
 
     // Log when inertia effect changes significantly (every 1.0 pixel change in position magnitude)
     // This prevents spam while still providing useful debug information
+#if INERTIA_DEBUG
     if ((positionMagnitude > LOG_THRESHOLD || velocityMagnitude > 0.1f) &&
         abs(positionMagnitude - _lastLoggedPositionMag) >= 1.0f) {
         Serial.print("[Inertia] Effect triggered - Pos: (");
@@ -132,6 +138,9 @@ void InertiaAssistant::Update() {
         Serial.println(")");
         _lastLoggedPositionMag = positionMagnitude;
     }
+#else
+    (void)positionMagnitude; (void)velocityMagnitude; (void)LOG_THRESHOLD;
+#endif
 
     // Directly apply the physics position to the transformation.
     // The physics simulation above already produces smooth, lag-based movement.

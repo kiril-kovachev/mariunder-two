@@ -7,7 +7,10 @@
 EyeTransformation::EyeTransformation() : Animation(200) {}
 
 void EyeTransformation::Update() {
-    auto t = Animation.GetValue();
+    float t = Animation.GetValue();
+    // Ease-out cubic: eyes dart quickly and settle softly (reads as alive, not robotic)
+    float inv = 1.0f - t;
+    t = 1.0f - inv * inv * inv;
     Current.MoveX = (Destin.MoveX - Origin.MoveX) * t + Origin.MoveX;
     Current.MoveY = (Destin.MoveY - Origin.MoveY) * t + Origin.MoveY;
     Current.ScaleX = (Destin.ScaleX - Origin.ScaleX) * t + Origin.ScaleX;

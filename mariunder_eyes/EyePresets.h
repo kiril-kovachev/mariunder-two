@@ -27,15 +27,15 @@ static const EyeConfig Preset_Normal = {
 
 static const EyeConfig Preset_Happy = {
     .OffsetX = 0,
-    .OffsetY = 0,
-    .Height = 10,
+    .OffsetY = 2,            // cheeks push the eyes up a little
+    .Height = 14,
     .Width = 40,
     .Slope_Top = 0,
     .Slope_Bottom = 0,
     .Radius_Top = 10,
     .Radius_Bottom = 0,
     .Inverse_Radius_Top = 0,
-    .Inverse_Radius_Bottom = 5,
+    .Inverse_Radius_Bottom = 7,  // bottom bite -> "^ ^" arch
     .Inverse_Offset_Top = 0,
     .Inverse_Offset_Bottom = 0
 };

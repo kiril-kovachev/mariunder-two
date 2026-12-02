@@ -22,26 +22,41 @@ Face::Face(U8G2* display)
     CenterY = Height / 2;
 
     LeftEye.IsMirrored = true;
+
+    LeftEye.Transformation.Animation.Interval = LookTransitionTime;
+    RightEye.Transformation.Animation.Interval = LookTransitionTime;
 }
+
+// Gaze offsets in pixels for the directional helpers
+static const float LOOK_X = 10.0f;
+static const float LOOK_Y = 8.0f;
+
+static const float SEQ_LEFT_RIGHT[][2] = {{LOOK_X, 0}, {-LOOK_X, 0}, {0, 0}};
+static const float SEQ_UP_DOWN[][2]    = {{0, LOOK_Y}, {0, -LOOK_Y}, {0, 0}};
+static const float SEQ_CIRCLE[][2]     = {{LOOK_X, 0}, {0, LOOK_Y}, {-LOOK_X, 0}, {0, -LOOK_Y}, {0, 0}};
+
+void Face::GlanceLeftRight()  { Look.PlaySequence(SEQ_LEFT_RIGHT, 3, 140); }
+void Face::GlanceUpDown()     { Look.PlaySequence(SEQ_UP_DOWN, 3, 140); }
+void Face::LookAroundCircle() { Look.PlaySequence(SEQ_CIRCLE, 5, 110); }
 
 void Face::LookFront() {
     Look.LookAt(0.0, 0.0);
 }
 
 void Face::LookRight() {
-    Look.LookAt(-1.0, 0.0);
+    Look.LookAt(-LOOK_X, 0.0);
 }
 
 void Face::LookLeft() {
-    Look.LookAt(1.0, 0.0);
+    Look.LookAt(LOOK_X, 0.0);
 }
 
 void Face::LookTop() {
-    Look.LookAt(0.0, 1.0);
+    Look.LookAt(0.0, LOOK_Y);
 }
 
 void Face::LookBottom() {
-    Look.LookAt(0.0, -1.0);
+    Look.LookAt(0.0, -LOOK_Y);
 }
 
 void Face::HitOnHead() {
@@ -71,15 +86,16 @@ void Face::HitOnHead() {
 }
 
 void Face::Update() {
-    if(RandomLook) Look.Update();
+    Look.Update(RandomLook);   // always runs queued gaze sequences
     if(RandomBlink) Blink.Update();
+    Blink.UpdatePending();     // second half of a double blink
     Inertia.Update();  // Always update inertia (can be disabled via Inertia.Enabled)
     
     // Restore eyes after hit-on-head effect
     if (_hitOnHeadRestoreTimer.isExpired() && _hitOnHeadRestoreTimer.isRunning()) {
         // Restore animation interval to default
-        LeftEye.Transformation.Animation.Interval = 200;
-        RightEye.Transformation.Animation.Interval = 200;
+        LeftEye.Transformation.Animation.Interval = LookTransitionTime;
+        RightEye.Transformation.Animation.Interval = LookTransitionTime;
         
         // Restore eyes to center (LookAssistant will handle this naturally, but we can force it)
         Look.LookAt(0.0, 0.0);
@@ -100,11 +116,13 @@ void Face::Draw() {
         LeftEye.CenterX = CenterX - EyeSize / 2 - EyeInterDistance;
         LeftEye.CenterY = CenterY;
         LeftEye.Draw();
+        if (Sparkle) EyeDrawer::DrawSparkle(LeftEye.CenterX, LeftEye.CenterY, LeftEye.FinalConfig);
 
         // Draw right eye
         RightEye.CenterX = CenterX + EyeSize / 2 + EyeInterDistance;
         RightEye.CenterY = CenterY;
         RightEye.Draw();
+        if (Sparkle) EyeDrawer::DrawSparkle(RightEye.CenterX, RightEye.CenterY, RightEye.FinalConfig);
     }
 
     // Draw overlay if callback is set
@@ -117,7 +135,9 @@ void Face::Draw() {
 }
 
 void Face::DoBlink() {
-    // Placeholder implementation for blinking behavior
-    Serial.println("Blinking");
-    // Add actual blinking logic here, e.g., updating eye states
+    Blink.Blink();
+}
+
+void Face::DoDoubleBlink() {
+    Blink.DoubleBlink();
 }

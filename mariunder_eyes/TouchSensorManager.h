@@ -35,7 +35,8 @@ public:
         _isInitialized = true;
         _lastTouchState = digitalRead(TOUCH_SENSOR_PIN);
         
-        Serial.println("TTP223 touch sensor initialized on GPIO7");
+        Serial.print("TTP223 touch sensor initialized on GPIO");
+        Serial.println(TOUCH_SENSOR_PIN);
         return true;
     }
 

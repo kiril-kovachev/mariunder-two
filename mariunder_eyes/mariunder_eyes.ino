@@ -55,7 +55,9 @@ EmotionScheduler scheduler;
 void setup() {
     // Initialize serial for debugging
     Serial.begin(115200);
-    delay(1000);  // Wait for serial to initialize
+    // Give USB CDC a moment so the boot log isn't lost - but don't hold up a wake from
+    // deep sleep, where the user is waiting to see the eyes
+    delay(esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_UNDEFINED ? 800 : 50);
 
     Serial.println("\n\n=================================");
     Serial.println("  Mariunder Two - Starting Up");
@@ -78,7 +80,7 @@ void setup() {
     // ===== I2C Initialization =====
     Serial.println("Initializing I2C bus...");
     Wire.begin(I2C_SDA_PIN, I2C_SCL_PIN);
-    Wire.setClock(100000);  // 100kHz for compatibility
+    Wire.setClock(100000);  // 100kHz for the bus scan (most tolerant)
 
     // Scan I2C bus
     Serial.println("Scanning I2C bus:");
@@ -98,6 +100,9 @@ void setup() {
 
     // ===== Display Initialization =====
     Serial.println("Initializing OLED display...");
+    // 400kHz: a full 1KB frame takes ~25ms instead of ~100ms at 100kHz, which is what
+    // makes the eyes feel responsive. Both the SSD1306 and MPU6050 support fast mode.
+    u8g2_instance.setBusClock(400000);
     u8g2_instance.begin();
     u8g2_instance.setPowerSave(0);  // Ensure display is on after wake from sleep
     u8g2_instance.setContrast(128);
@@ -141,10 +146,21 @@ void setup() {
     // ===== Face Initialization =====
     Serial.println("Initializing face system...");
     face = new Face(&u8g2_instance);
-    face->Expression.SetTransitionTime(500);  // 500ms transitions
+    face->Expression.SetTransitionTime(400);  // emotion morph time (ms)
     face->RandomBehavior = true;
     face->RandomBlink = true;
     face->RandomLook = true;
+
+    // Blink timing (random interval between blinks)
+    face->Blink.MinBlinkInterval = 2000;  // Minimum time between blinks (ms)
+    face->Blink.MaxBlinkInterval = 5000;  // Maximum time between blinks (ms)
+    face->Blink.DoubleBlinkChance = 20;   // % of blinks that are a cute double blink
+
+    // Look timing (random interval between gaze changes)
+    face->Look.MinLookInterval = 1000;  // Minimum time before look change (ms)
+    face->Look.MaxLookInterval = 4000;  // Maximum time before look change (ms)
+
+    face->Sparkle = true;  // little highlight in each eye
 
     // Configure inertia effect (stronger and more visible)
     face->Inertia.SetMotionManager(&motionManager);
@@ -179,9 +195,9 @@ void setup() {
     Serial.println("  - Single tap (touch sensor): Enter rotate mode 1");
     Serial.println("    - In rotate mode 1: rotate 15 degrees to play/change MP3 file from folder 02");
     Serial.println("    - Single tap again to exit rotate mode");
-    Serial.println("    - Auto-exit after 5s of no rotation");
+    Serial.println("    - Auto-exit after 45s of no rotation");
     Serial.println("  - Long press 2s (touch sensor): Enter rotate mode 2");
-    Serial.println("    - In rotate mode 2: rotate 15 degrees right=volume up, left=volume down");
+    Serial.println("    - In rotate mode 2: rotate 7 degrees right=volume up, left=volume down");
     Serial.println("    - Single tap to exit rotate mode");
     Serial.println("    - Auto-exit after 45s of no rotation");
     Serial.println("  - Long press 4s (touch sensor): Manual deep sleep");
@@ -196,20 +212,25 @@ void setup() {
     Serial.print("  - Damping: "); Serial.println(face->Inertia.Damping);
     Serial.print("  - MaxDisplacement: "); Serial.println(face->Inertia.MaxDisplacement);
     Serial.print("  - ReturnSpeed: "); Serial.println(face->Inertia.ReturnSpeed);
-    Serial.println("\nTouch Sensor: GPIO7 (TTP223)");
+    Serial.println("\nTouch Sensor: GPIO3 (TTP223)");
     Serial.println("Motion Sensor: MPU6050 (rotation & shake only)");
     Serial.println("\nStarting main loop...\n");
-
-    delay(1000);
 }
 
 // ==================== Main Loop ====================
 
 void loop() {
+    uint32_t frameStart = millis();
+
     // Update all managers
     motionManager.update();
     touchSensor.update();
     audioManager.update();
+
+    // A user track playing in MP3 mode counts as activity - don't fall asleep mid-song
+    if (scheduler.getRotateMode() != EmotionScheduler::ROTATE_MODE_NONE && audioManager.isPlaying()) {
+        powerManager.resetActivity();
+    }
     powerManager.update();
 
     // Check if entering deep sleep
@@ -231,21 +252,19 @@ void loop() {
             displayTurnedOff = true;
         }
 
-        // Wait total of 7 seconds (2s eyes + 5s display off), then execute deep sleep
-        if (timeSinceSleepyStart > 7000) {
+        // Wait total of 7 seconds (2s eyes + 5s display off), then execute deep sleep.
+        // Don't sleep while the touch pad is still held: ext1 wakes on HIGH, so the chip
+        // would wake (and reboot) immediately.
+        if (timeSinceSleepyStart > 7000 && !touchSensor.isTouched()) {
             powerManager.executeDeepSleep();
             // Will not return from executeDeepSleep()
         }
-
-        // Continue rendering sleepy eyes while waiting (before display off)
-        if (!displayTurnedOff) {
-            // Rendering continues normally below
-        } else {
-            // Display is off, skip rendering
-            return;
-        }
     } else {
-        // Reset deep sleep start time if not in deep sleep mode
+        // Sleep was cancelled (motion/touch) - make sure the display comes back on
+        if (displayTurnedOff) {
+            Serial.println("Sleep cancelled - turning display back on");
+            u8g2_instance.setPowerSave(0);
+        }
         deepSleepStartTime = 0;
         displayTurnedOff = false;
     }
@@ -253,11 +272,11 @@ void loop() {
     // ===== Handle Shake Events =====
     if (motionManager.isShaking()) {
         if (scheduler.getRotateMode() != EmotionScheduler::ROTATE_MODE_NONE) {
-            // Shake in rotate mode = stop audio & exit rotate mode
-            Serial.println("Shake during rotate mode - exiting");
-            audioManager.stopPlayback();
-            // Single tap to exit will be handled by next tap event
-            // For now, we'll just stop audio
+            // Shake in rotate mode = stop audio (MP3 mode then fades out and exits)
+            if (audioManager.isPlaying()) {
+                Serial.println("Shake during rotate mode - stopping audio");
+                audioManager.stopPlayback();
+            }
         } else {
             // Normal shake = trigger angry emotion
             scheduler.handleShake();
@@ -272,10 +291,17 @@ void loop() {
     if (tap != TouchSensorManager::NONE) {
         scheduler.handleTap(tap);
 
-        // Reset power manager activity timer, but not when entering deep sleep
-        if (powerManager.getState() != POWER_DEEP_SLEEP) {
+        // Any tap is activity (it also cancels a pending sleep), except the 4s press that
+        // just requested sleep
+        if (tap != TouchSensorManager::VERY_LONG_PRESS) {
             powerManager.resetActivity();
         }
+    }
+
+    // Display is off while waiting to deep sleep - nothing to render
+    if (displayTurnedOff) {
+        delay(20);
+        return;
     }
 
     // ===== Handle Rotation in Rotate Modes =====
@@ -284,7 +310,7 @@ void loop() {
     }
 
     // ===== Handle Motion After Idle =====
-    // Check for motion-triggered emotion change (after 5s idle)
+    // React when picked up / moved after 5s at rest
     scheduler.handleMotion(&motionManager);
 
     // ===== Update Emotion Scheduler =====
@@ -293,6 +319,9 @@ void loop() {
     // ===== Update and Render Face =====
     face->Update();
 
-    // Small delay to prevent CPU overload
-    delay(10);
+    // Frame pacing: aim for ~40 fps. Rendering + I2C already takes most of the frame, so
+    // only sleep for what's left (always at least 1ms so the idle task can run).
+    const uint32_t FRAME_MS = 25;
+    uint32_t elapsed = millis() - frameStart;
+    delay(elapsed < FRAME_MS ? FRAME_MS - elapsed : 1);
 }

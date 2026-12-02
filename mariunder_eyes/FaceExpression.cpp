@@ -44,6 +44,12 @@ void FaceExpression::GoTo_Normal() {
 void FaceExpression::GoTo_Happy() {
     ClearVariations();
 
+    // Gentle happy bounce
+    _face.RightEye.Variation1.Values.OffsetY = 2;
+    _face.LeftEye.Variation1.Values.OffsetY = 2;
+    _face.RightEye.Variation1.Animation.SetTriangle(700, 0);
+    _face.LeftEye.Variation1.Animation.SetTriangle(700, 0);
+
     _face.RightEye.TransitionTo(Preset_Happy);
     _face.LeftEye.TransitionTo(Preset_Happy);
 }
@@ -77,6 +83,12 @@ void FaceExpression::GoTo_Surprised() {
 void FaceExpression::GoTo_Sleepy() {
     ClearVariations();
 
+    // Slow "breathing" while drowsy
+    _face.RightEye.Variation1.Values.Height = 2;
+    _face.LeftEye.Variation1.Values.Height = 2;
+    _face.RightEye.Variation1.Animation.SetTriangle(3000, 0);
+    _face.LeftEye.Variation1.Animation.SetTriangle(3000, 0);
+
     _face.RightEye.TransitionTo(Preset_Sleepy);
     _face.LeftEye.TransitionTo(Preset_Sleepy);
 }
@@ -97,6 +109,12 @@ void FaceExpression::GoTo_Furious() {
 
 void FaceExpression::GoTo_Excited() {
     ClearVariations();
+
+    // Quick excited bounce
+    _face.RightEye.Variation1.Values.OffsetY = 3;
+    _face.LeftEye.Variation1.Values.OffsetY = 3;
+    _face.RightEye.Variation1.Animation.SetTriangle(400, 0);
+    _face.LeftEye.Variation1.Animation.SetTriangle(400, 0);
 
     _face.RightEye.TransitionTo(Preset_Excited);
     _face.LeftEye.TransitionTo(Preset_Excited);

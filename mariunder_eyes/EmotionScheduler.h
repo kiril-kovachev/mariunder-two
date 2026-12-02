@@ -51,7 +51,10 @@ public:
         _waveformFading(false),
         _waveformFadeStartTime(0),
         _transitionBuzzActive(false),
-        _transitionBuzzEndTime(0)
+        _transitionBuzzEndTime(0),
+        _needRotationReset(false),
+        _shownSleepy(false),
+        _lastSleepWaitLog(0)
     {}
 
     void begin(Face* face, AudioManager* audio, PowerManager* power) {
@@ -113,8 +116,7 @@ public:
                 if (pendingElapsed >= _pendingPulsePeriod * 2) {
                     _rotate1Pending = false;
                     _audioManager->stopPlayback();
-                    delay(50);
-                    _audioManager->playFolderFile(2, _currentFolderFile);
+                    _audioManager->playFolderFile(2, _currentFolderFile, AudioManager::LONG_TRACK_TIMEOUT);
                     _rotateMode1Playing = true;
                     _wavePhase = 0.0f;
                     _face->HideEyes = false;
@@ -128,7 +130,7 @@ public:
             }
             uint32_t now = millis();
             if ((now - _lastRotationTime) >= _rotateModeTimeout) {
-                Serial.println("Rotate mode timeout (5s no rotation) - exiting");
+                Serial.println("Rotate mode timeout (45s no rotation) - exiting");
                 exitRotateMode();
             }
             return;  // Don't do other updates in rotate mode
@@ -157,20 +159,38 @@ public:
 
         // Check power state - force SLEEPY emotion if in sleepy mode OR deep sleep mode
         // BUT only if audio playback has completed
-        if (_powerManager->getState() == POWER_SLEEPY || _powerManager->getState() == POWER_DEEP_SLEEP) {
+        PowerState powerState = _powerManager->getState();
+        if (powerState == POWER_SLEEPY || powerState == POWER_DEEP_SLEEP) {
             if (_currentEmotion != SLEEPY) {
                 // Check if audio is still playing
                 if (_audioManager != nullptr && _audioManager->isPlaying()) {
-                    Serial.println("PowerManager wants sleepy mode, but audio is still playing - waiting...");
+                    if (millis() - _lastSleepWaitLog > 1000) {
+                        Serial.println("PowerManager wants sleepy mode, but audio is still playing - waiting...");
+                        _lastSleepWaitLog = millis();
+                    }
                     // Don't enter sleepy mode yet, but don't do random changes either
                     return;
                 }
 
                 Serial.println("PowerManager in POWER_SLEEPY/POWER_DEEP_SLEEP state - forcing sleepy emotion");
                 changeEmotionTo(SLEEPY);
+                _face->LookFront();
                 _audioManager->playSleepSound();
+                _shownSleepy = true;
             }
             return;  // Don't do random changes in sleepy mode
+        }
+
+        // Woken up from sleepy: open the eyes with a little double blink instead of
+        // staying drowsy (or jumping to a random mood)
+        if (_shownSleepy) {
+            _shownSleepy = false;
+            if (_currentEmotion == SLEEPY) {
+                Serial.println("Woke up from sleepy mode");
+                changeEmotionTo(NORMAL);
+                _face->DoDoubleBlink();
+            }
+            _randomChangeTimer.restart();
         }
 
         // Don't do random changes in tap mode or rotate modes
@@ -191,14 +211,21 @@ public:
         uint32_t now = millis();
         bool isCurrentlyMoving = motionManager->isMoving();
 
+        // Only react when nothing else owns the face/audio: not in MP3/volume mode (rotation
+        // is motion there and would interrupt the user's track), not while shaken, not while
+        // sleepy (the wake-up reaction handles that)
+        bool canReact = _rotateMode == ROTATE_MODE_NONE && !_isInShakenMode &&
+                        _powerManager != nullptr && _powerManager->getState() == POWER_ACTIVE;
+
         if (isCurrentlyMoving) {
             // Motion detected - check if we're ready to trigger emotion change
-            if (_readyForMotionTrigger && !_wasMoving) {
-                // Motion just started after idle period - trigger emotion change
-                Serial.println("Motion detected after 5s idle - changing face emotion");
-                changeEmotionRandom();
-                _readyForMotionTrigger = false;  // Reset - wait for next 5s idle period
+            if (_readyForMotionTrigger && !_wasMoving && canReact) {
+                // Picked up after resting - react with a curious/happy look
+                Serial.println("Motion detected after 5s idle - reacting");
+                changeEmotionPickedUp();
+                _randomChangeTimer.restart();
             }
+            if (!_wasMoving) _readyForMotionTrigger = false;  // wait for next 5s idle period
             // Update last motion time when motion is detected
             _lastMotionTime = now;
             _wasMoving = true;
@@ -352,6 +379,13 @@ public:
             return;
         }
 
+        // Start every rotate mode from zero so stale rotation from before the tap
+        // doesn't instantly skip a track / change the volume
+        if (_needRotationReset) {
+            motionManager->resetAccumulatedRotation();
+            _needRotationReset = false;
+        }
+
         // Update rotation tracking
         motionManager->updateRotation();
 
@@ -426,7 +460,6 @@ public:
 
                 // Play test sound at the new volume so the user can judge the level
                 _audioManager->stopPlayback();
-                delay(50);
                 _audioManager->playFolderFile(3, 4);
 
                 // Reset rotation accumulator
@@ -445,19 +478,14 @@ private:
         _canSelectNextMp3 = false;
         _rotateMode1Playing = false;   // Start in selection (idle) state
         _rotate1Pending = false;
+        _waveformFading = false;
         _wavePhase = 0.0f;
+        _needRotationReset = true;
 
         // Hide eyes and set overlay callback
         _face->HideEyes = true;
         _face->OverlayCallback = staticDrawRotateMode1Overlay;
-
-        // Play animation: eyes look slightly left and right quickly
-        // (Eyes won't be visible, but the Look position will be set)
         _enterRotateModeAnimation.Restart();
-        _face->LookLeft();
-        delay(100);
-        _face->LookRight();
-        delay(100);
         _face->LookFront();
 
         // Play mode-entry sound from folder 03, file 002
@@ -472,24 +500,18 @@ private:
         _rotateMode = ROTATE_MODE_2;
         _rotateModeStartTime = millis();
         _lastRotationTime = millis();  // Initialize rotation timer
+        _needRotationReset = true;
 
         // Hide eyes and set overlay callback
         _face->HideEyes = true;
         _face->OverlayCallback = staticDrawRotateMode2Overlay;
-
-        // Play different animation: eyes look up and down
-        // (Eyes won't be visible, but the Look position will be set)
         _enterRotateModeAnimation.Restart();
-        _face->LookTop();
-        delay(100);
-        _face->LookBottom();
-        delay(100);
         _face->LookFront();
 
         // Play mode-entry sound from folder 03, file 003
         _audioManager->playFolderFile(3, 3);
 
-        Serial.print("Rotate mode 2 active - rotate 15 degrees to change volume (current: ");
+        Serial.print("Rotate mode 2 active - rotate 7 degrees to change volume (current: ");
         Serial.print(_audioManager->getCurrentVolume());
         Serial.println(")");
         Serial.println("Will timeout after 45s of no rotation");
@@ -509,31 +531,20 @@ private:
         // Play exit animation based on which mode we're exiting
         _exitRotateModeAnimation.Restart();
 
+        // Exit animations are non-blocking: they play out over the next frames while the
+        // loop keeps running (the old delay() versions froze the loop and never rendered)
         if (previousMode == ROTATE_MODE_1) {
-            // Rotate mode 1 exit: blink quickly
-            _face->DoBlink();
-            delay(150);
-            _face->DoBlink();
-
-            // Don't stop playback - let it continue playing
-            Serial.println("Exiting rotate mode 1 - playback continues");
-        // Play exit sound
-        _audioManager->playFolderFile(3, 6);
-    } else if (previousMode == ROTATE_MODE_2) {
-        // Rotate mode 2 exit: eyes do a circle motion
-        _face->LookLeft();
-        delay(80);
-        _face->LookTop();
-        delay(80);
-        _face->LookRight();
-        delay(80);
-        _face->LookBottom();
-        delay(80);
-        _face->LookFront();
-
-        // Play exit sound
-        _audioManager->playFolderFile(3, 6);
+            // Rotate mode 1 exit: quick double blink + a curious glance around
+            _face->DoDoubleBlink();
+            _face->GlanceLeftRight();
+            Serial.println("Exiting rotate mode 1");
+            _audioManager->playFolderFile(3, 6);
+        } else if (previousMode == ROTATE_MODE_2) {
+            // Rotate mode 2 exit: eyes roll around in a circle
+            _face->LookAroundCircle();
+            _audioManager->playFolderFile(3, 6);
         }
+        _randomChangeTimer.restart();
 
         Serial.println("Rotate mode exited - normal behavior resumed");
     }
@@ -550,6 +561,17 @@ private:
 
         changeEmotionTo(newEmotion);
         _audioManager->playEmotion(newEmotion);
+    }
+
+    // Reaction when picked up / moved after resting: always something cute and positive
+    void changeEmotionPickedUp() {
+        static const FaceEmotions reactions[] = {SURPRISED, HAPPY, CURIOUS, EXCITED};
+        int idx = random(0, 4);
+        if (reactions[idx] == _currentEmotion) idx = (idx + random(1, 4)) % 4;
+        FaceEmotions e = reactions[idx];
+        changeEmotionTo(e);
+        _face->DoBlink();
+        _audioManager->playEmotion(e);
     }
 
     void changeEmotionTo(FaceEmotions emotion) {
@@ -641,6 +663,10 @@ private:
     // Transition buzz (brief glitch on emotion change)
     bool _transitionBuzzActive;         // True while a transition buzz is running
     uint32_t _transitionBuzzEndTime;    // millis() when buzz should be cleared
+
+    bool _needRotationReset;            // Zero the rotation accumulator on next handleRotation()
+    bool _shownSleepy;                  // Sleepy face shown because of power state
+    uint32_t _lastSleepWaitLog;         // Throttle for "waiting for audio" log
 
     // Static overlay rendering methods (to be used as callbacks)
     static EmotionScheduler* _instance;  // Singleton instance for static callbacks

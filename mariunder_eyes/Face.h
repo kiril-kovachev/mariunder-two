@@ -49,6 +49,14 @@ public:
 
     void Update();
     void DoBlink();
+    void DoDoubleBlink();
+
+    // Draw a little highlight in each eye (kawaii sparkle). Hidden automatically on
+    // narrow/closed eyes and during blinks.
+    bool Sparkle = true;
+
+    // Default duration of a gaze movement (ms)
+    uint16_t LookTransitionTime = 180;
 
     bool RandomBehavior = true;
     bool RandomLook = true;
@@ -60,6 +68,11 @@ public:
     void LookTop();
     void LookBottom();
     void HitOnHead();  // Instant eyes move down effect (like hit on head)
+
+    // Non-blocking gaze gestures (rendered by Update(), never block the loop)
+    void GlanceLeftRight();
+    void GlanceUpDown();
+    void LookAroundCircle();
 
 protected:
     void Draw();

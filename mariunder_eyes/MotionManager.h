@@ -26,7 +26,8 @@ public:
         _isInitialized(false),
         _dmpReady(false),
         _shakeThreshold(0.8f),  // delta g above baseline for shake
-        _motionThreshold(0.3f), // 0.3g for general motion
+        _motionThreshold(0.12f),     // deviation in g from the gravity baseline counted as motion
+        _gyroMotionThreshold(15.0f), // deg/s of rotation counted as motion
         _accumulatedRotation(0.0f),
         _lastRotationUpdateTime(0),
         _lastLoggedRotation(0.0f),
@@ -71,35 +72,39 @@ public:
 
         // No DMP usage here; we work directly with raw data + Kalman filter
 
-        // Gyro bias calibration (2 seconds, device must be stationary)
-        Serial.println(F("Starting 2s gyro calibration (keep device still)..."));
+        // Gyro bias calibration. The device must be still; when it is not (e.g. it was just
+        // woken by a shake) the window is retried so a moving sample doesn't bake a permanent
+        // drift into the eyes. Up to 4 windows of 750ms each.
+        Serial.println(F("Starting gyro calibration (keep device still)..."));
         _gyroOffsetX = _gyroOffsetY = _gyroOffsetZ = 0.0f;
         _gyroCalibrated = false;
 
         int16_t ax, ay, az, gx, gy, gz;
-        uint32_t calibStart = millis();
-        uint32_t samples = 0;
-
-        while (millis() - calibStart < 2000) {
-            _mpu.getMotion6(&ax, &ay, &az, &gx, &gy, &gz);
-
-            // Convert raw gyro to deg/s (assuming default 250deg/s range -> 131 LSB/deg/s)
-            float rawGyroX = gx / 131.0f;
-            float rawGyroY = gy / 131.0f;
-            float rawGyroZ = gz / 131.0f;
-
-            _gyroOffsetX += rawGyroX;
-            _gyroOffsetY += rawGyroY;
-            _gyroOffsetZ += rawGyroZ;
-            samples++;
-
-            delay(5);
-        }
-
-        if (samples > 0) {
-            _gyroOffsetX /= samples;
-            _gyroOffsetY /= samples;
-            _gyroOffsetZ /= samples;
+        for (int attempt = 0; attempt < 4; attempt++) {
+            float sumX = 0, sumY = 0, sumZ = 0;
+            float mn[3] = {1e6f, 1e6f, 1e6f}, mx[3] = {-1e6f, -1e6f, -1e6f};
+            uint32_t samples = 0;
+            uint32_t calibStart = millis();
+            while (millis() - calibStart < 750) {
+                _mpu.getMotion6(&ax, &ay, &az, &gx, &gy, &gz);
+                float rx = gx / 131.0f, ry = gy / 131.0f, rz = gz / 131.0f;
+                sumX += rx; sumY += ry; sumZ += rz;
+                float r[3] = {rx, ry, rz};
+                for (int a = 0; a < 3; a++) {
+                    if (r[a] < mn[a]) mn[a] = r[a];
+                    if (r[a] > mx[a]) mx[a] = r[a];
+                }
+                samples++;
+                delay(3);
+            }
+            if (samples == 0) continue;
+            _gyroOffsetX = sumX / samples;
+            _gyroOffsetY = sumY / samples;
+            _gyroOffsetZ = sumZ / samples;
+            // A per-axis spread under ~8 deg/s means the device was effectively still
+            float spread = max(mx[0] - mn[0], max(mx[1] - mn[1], mx[2] - mn[2]));
+            if (spread < 8.0f) break;
+            Serial.println(F("  Device moving during calibration - retrying"));
         }
         _gyroCalibrated = true;
         Serial.println(F("Gyro calibration complete."));
@@ -118,6 +123,10 @@ public:
         _kalmanX.setAngle(_kalAngleX);
         _kalmanY.setAngle(_kalAngleY);
         _lastAngleForRotate = _kalAngleX;
+
+        // Seed the gravity baseline so the first frames aren't seen as a 1g shake spike
+        _smoothedAccel = sqrt(accX * accX + accY * accY + accZ * accZ);
+        _lastAccelMagnitude = _smoothedAccel;
 
         _lastMotionTime = millis();
         _lastUpdateTime = millis();
@@ -149,17 +158,22 @@ public:
 
         float accelMagnitude = sqrt(accX * accX + accY * accY + accZ * accZ);
         _lastAccelMagnitude = accelMagnitude;
-        _smoothedAccel = 0.9f * _smoothedAccel + 0.1f * accelMagnitude;
-
-        // Detect general motion
-        if (accelMagnitude > _motionThreshold) {
-            _lastMotionTime = now;
-        }
 
         // Convert gyro to deg/s, apply calibration and deadband
         float rawGyroX = gx / 131.0f - _gyroOffsetX;
         float rawGyroY = gy / 131.0f - _gyroOffsetY;
         float rawGyroZ = gz / 131.0f - _gyroOffsetZ;
+
+        // Detect general motion. At rest the accelerometer magnitude is ~1g (gravity), so
+        // motion is a *deviation* from the smoothed baseline, or a noticeable rotation rate.
+        // (Comparing the raw magnitude against a threshold would report motion forever.)
+        float accelDeviation = fabs(accelMagnitude - _smoothedAccel);
+        float gyroMag = fabs(rawGyroX) + fabs(rawGyroY) + fabs(rawGyroZ);
+        if (accelDeviation > _motionThreshold || gyroMag > _gyroMotionThreshold) {
+            _lastMotionTime = now;
+        }
+        // Update baseline after the comparison so a spike is measured against the past
+        _smoothedAccel = 0.9f * _smoothedAccel + 0.1f * accelMagnitude;
 
         _lastGyroX = (fabs(rawGyroX) < 0.5f) ? 0.0f : rawGyroX;
         _lastGyroY = (fabs(rawGyroY) < 0.5f) ? 0.0f : rawGyroY;
@@ -272,11 +286,22 @@ public:
     }
 
     void enableWakeInterrupt() {
-        // Configure for wake-from-sleep
+        // Configure the MPU6050 motion interrupt so a shake raises INT (GPIO2) and wakes the ESP32.
         if (!_isInitialized) return;
 
-        // Enable motion detection interrupt
-        _mpu.setIntEnabled(0x40); // Enable motion detection interrupt
+        _mpu.setInterruptMode(false);           // INT active HIGH (matches ESP_EXT1_WAKEUP_ANY_HIGH)
+        _mpu.setInterruptDrive(false);          // push-pull
+        _mpu.setInterruptLatch(true);           // hold INT high until the chip is re-initialized
+        _mpu.setDHPFMode(MPU6050_DHPF_5);       // high-pass so gravity doesn't count as motion
+        _mpu.setMotionDetectionThreshold(20);   // 20 * 2mg = ~40mg
+        _mpu.setMotionDetectionDuration(2);     // 2ms above threshold
+        _mpu.setIntEnabled(0x40);               // motion interrupt only
+        delay(50);                              // let the high-pass filter settle
+        _mpu.getIntStatus();                    // clear anything latched while settling
+    }
+
+    bool isWakeInterruptActive() {
+        return digitalRead(MPU_INT_PIN) == HIGH;
     }
 
     // Get tap event (for compatibility with TouchSensorManager interface)
@@ -294,7 +319,8 @@ private:
     bool _isInitialized;
     bool _dmpReady;
     float _shakeThreshold;    // delta in g above smoothed baseline required for shake
-    float _motionThreshold;   // in g
+    float _motionThreshold;   // deviation from gravity baseline, in g
+    float _gyroMotionThreshold; // summed |gyro| in deg/s
 
     // Rotation tracking
     float _accumulatedRotation;       // Accumulated rotation angle in radians

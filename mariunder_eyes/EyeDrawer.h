@@ -89,6 +89,48 @@ public:
             FillEllipseCorner(B_L, BLc_x, BLc_y, config->Radius_Bottom, config->Radius_Bottom, 1);
             FillEllipseCorner(B_R, BRc_x, BRc_y, config->Radius_Bottom, config->Radius_Bottom, 1);
         }
+
+        // Inverse radius: carve an elliptical bite out of the bottom/top edge. With a
+        // bottom bite the eye becomes an arch ("^ ^"), the classic cute happy eye.
+        int32_t eyeCx = centerX + config->OffsetX;
+        if (config->Inverse_Radius_Bottom > 0) {
+            int32_t ry = config->Inverse_Radius_Bottom;
+            int32_t rx = config->Width / 2 - max((int32_t)3, ry);
+            int32_t cy = centerY + config->OffsetY + config->Height / 2 + config->Inverse_Offset_Bottom;
+            CutEllipse(eyeCx, cy, rx, ry);
+        }
+        if (config->Inverse_Radius_Top > 0) {
+            int32_t ry = config->Inverse_Radius_Top;
+            int32_t rx = config->Width / 2 - max((int32_t)3, ry);
+            int32_t cy = centerY + config->OffsetY - config->Height / 2 - config->Inverse_Offset_Top;
+            CutEllipse(eyeCx, cy, rx, ry);
+        }
+    }
+
+    // Small black highlight in the upper-right of the eye (same side for both eyes, like a
+    // single light source). Skipped when the eye is too small, e.g. squinting or mid-blink.
+    static void DrawSparkle(int16_t centerX, int16_t centerY, const EyeConfig *config) {
+        if (config->Height < 22 || config->Width < 22) return;
+        int32_t r = config->Width / 10;
+        if (r < 2) r = 2;
+        if (r > 4) r = 4;
+        int32_t x = centerX + config->OffsetX + config->Width / 4;
+        int32_t y = centerY + config->OffsetY - config->Height / 4;
+        if (x - r < 0 || y - r < 0 || x + r >= DISPLAY_WIDTH || y + r >= DISPLAY_HEIGHT) return;
+        u8g2->setDrawColor(0);
+        u8g2->drawDisc(x, y, r);
+        int32_t sx = x - r - 2, sy = y + r + 2;   // tiny secondary glint
+        if (sx >= 1 && sy < DISPLAY_HEIGHT - 1) u8g2->drawDisc(sx, sy, 1);
+        u8g2->setDrawColor(1);
+    }
+
+    static void CutEllipse(int32_t cx, int32_t cy, int32_t rx, int32_t ry) {
+        if (rx < 1 || ry < 1) return;
+        // u8g2 uses unsigned 8-bit coordinates - skip anything off-screen
+        if (cx < 0 || cx >= DISPLAY_WIDTH || cy < 0 || cy >= DISPLAY_HEIGHT + ry) return;
+        u8g2->setDrawColor(0);
+        u8g2->drawFilledEllipse(cx, cy, rx, ry);
+        u8g2->setDrawColor(1);
     }
 
     // Draw rounded corners

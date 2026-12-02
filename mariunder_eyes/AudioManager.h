@@ -4,6 +4,7 @@
 #include <Arduino.h>
 #include <DFRobotDFPlayerMini.h>
 #include "FaceEmotions.hpp"
+#include "Common.h"
 
 // Manages MP3-TF-16P audio playback
 class AudioManager {
@@ -13,6 +14,7 @@ public:
         _isInitialized(false),
         _isPlaying(false),
         _playbackStartTime(0),
+        _maxPlaybackDuration(10000),
         _currentVolume(25)  // Default volume
     {}
 
@@ -36,7 +38,7 @@ public:
 
         // Configure DFPlayer
         _dfPlayer.setTimeOut(500);        // Timeout 500ms
-        _dfPlayer.volume(25);             // Volume 0-30 (start at moderate level)
+        _dfPlayer.volume(_currentVolume); // Volume 0-30 (start at moderate level)
         _dfPlayer.EQ(DFPLAYER_EQ_NORMAL); // Normal EQ
 
         delay(200);  // Allow settings to take effect
@@ -52,13 +54,17 @@ public:
             // Primary: listen for the DFPlayer "play finished" notification
             if (_dfPlayer.available()) {
                 uint8_t type = _dfPlayer.readType();
-                if (type == DFPlayerPlayFinished) {
+                // Ignore stale notifications that arrive right after a new play command
+                // (e.g. the "finished" of the track we just interrupted)
+                if ((type == DFPlayerPlayFinished || type == DFPlayerError) &&
+                    millis() - _playbackStartTime > 150) {
                     _isPlaying = false;
                     return;
                 }
             }
-            // Fallback: hard timeout (10s) in case the notification is missed
-            if (millis() - _playbackStartTime > 10000) {
+            // Fallback timeout in case the notification is missed. Short sounds use 10s;
+            // user tracks (folder 02) pass a much longer limit so they aren't cut off.
+            if (millis() - _playbackStartTime > _maxPlaybackDuration) {
                 _isPlaying = false;
             }
         }
@@ -78,10 +84,7 @@ public:
         Serial.println(")");
 
         _dfPlayer.playFolder(1, fileNumber);
-        _isPlaying = true;
-        _playbackStartTime = millis();
-
-        delay(50);  // Small delay to allow command processing
+        markPlaying(10000);
     }
 
     // Start playing from folder 02 (plays 001.mp3)
@@ -90,9 +93,7 @@ public:
 
         Serial.println("Playing tap folder: 02/001");
         _dfPlayer.playFolder(2, 1);
-        _isPlaying = true;
-        _playbackStartTime = millis();
-        delay(50);
+        markPlaying(LONG_TRACK_TIMEOUT);
     }
 
     // Play next file in current folder (DFPlayer handles cycling automatically)
@@ -101,13 +102,12 @@ public:
 
         Serial.println("Playing next (tap folder)");
         _dfPlayer.next();
-        _isPlaying = true;
-        _playbackStartTime = millis();
-        delay(50);
+        markPlaying(LONG_TRACK_TIMEOUT);
     }
 
     // Play specific file from folder
-    void playFolderFile(uint8_t folder, uint8_t fileNumber) {
+    // maxDurationMs: fallback "finished" timeout if the DFPlayer notification is missed
+    void playFolderFile(uint8_t folder, uint8_t fileNumber, uint32_t maxDurationMs = 10000) {
         if (!_isInitialized) return;
 
         Serial.print("Playing folder ");
@@ -116,9 +116,7 @@ public:
         Serial.println(fileNumber);
 
         _dfPlayer.playFolder(folder, fileNumber);
-        _isPlaying = true;
-        _playbackStartTime = millis();
-        delay(50);
+        markPlaying(maxDurationMs);
     }
 
     void playSleepSound() {
@@ -128,10 +126,7 @@ public:
 
         // Sleep sound is in folder 03, file 001
         _dfPlayer.playFolder(3, 1);
-        _isPlaying = true;
-        _playbackStartTime = millis();
-
-        delay(50);
+        markPlaying(10000);
     }
 
     void stopPlayback() {
@@ -140,8 +135,7 @@ public:
         Serial.println("Stopping audio playback");
         _dfPlayer.stop();
         _isPlaying = false;
-
-        delay(50);
+        delay(20);  // DFPlayer needs a short gap before the next command
     }
 
     bool isPlaying() {
@@ -158,8 +152,7 @@ public:
 
         Serial.print("Volume set to: ");
         Serial.println(volume);
-
-        delay(50);
+        delay(20);
     }
 
     void increaseVolume() {
@@ -182,12 +175,22 @@ public:
         return _currentVolume;
     }
 
+    static const uint32_t LONG_TRACK_TIMEOUT = 15UL * 60UL * 1000UL;  // 15 min for user tracks
+
 private:
+    void markPlaying(uint32_t maxDurationMs) {
+        _isPlaying = true;
+        _playbackStartTime = millis();
+        _maxPlaybackDuration = maxDurationMs;
+        delay(20);  // Small gap so the DFPlayer can process the command
+    }
+
     HardwareSerial* _serial;
     DFRobotDFPlayerMini _dfPlayer;
     bool _isInitialized;
     bool _isPlaying;
     uint32_t _playbackStartTime;
+    uint32_t _maxPlaybackDuration;
     uint8_t _currentVolume;
 };
 

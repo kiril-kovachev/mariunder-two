@@ -7,10 +7,12 @@ An interactive animated eye display featuring 18 emotions, motion detection, aud
 - **18 Different Emotions**: Normal, Happy, Angry, Sad, Surprised, Sleepy, Scared, Furious, Excited, Disappointed, Confused, Curious, Bored, Worried, Annoyed, Suspicious, Skeptical, Frustrated
 - **Smooth Transitions**: Parametric eye animations with easing functions
 - **Motion Detection**: Shake detection triggers angry emotions
-- **Tap Detection**: Single tap and long press (2s) via TTP223 capacitive touch sensor
+- **Tap Detection**: Single tap, long press (2s) and very long press (4s, manual sleep) via TTP223 capacitive touch sensor
+- **Inertia Eyes**: Eyes lag and swing when the device is rotated (gyroscope)
+- **Cute Details**: Eye sparkle highlights, "^ ^" happy eyes, double blinks, happy/excited bounce, eased eye movement
 - **Audio Synchronization**: MP3 playback for each emotion and event
 - **Power Management**: Automatic sleep after 30s idle, deep sleep after 60s
-- **Wake-on-Motion**: ESP32-C6 wakes from deep sleep on motion detection
+- **Wake-on-Motion/Touch**: ESP32-C6 wakes from deep sleep on motion (MPU6050 INT) or touch (TTP223)
 - **Random Behavior**: Automatic emotion changes, blinking, and eye movement
 
 ## Hardware Requirements
@@ -78,7 +80,7 @@ ESP32-C6 Pin Connections:
 
 I2C Bus (Shared):
   - Pull-up resistors: 4.7kΩ on SCL and SDA (may be built-in)
-  - Clock speed: 100kHz for compatibility
+  - Clock speed: 100kHz for the boot-time bus scan, then 400kHz (fast mode) for smooth animation
   - Two devices: OLED (0x3C) and MPU6050 (0x68)
 
 Speaker Connection:
@@ -107,8 +109,8 @@ Speaker Connection:
    - Go to Tools → Manage Libraries
    - Install the following:
      - **U8g2** by olikraus (for OLED display)
-     - **Adafruit MPU6050** by Adafruit (for motion sensor)
-     - **Adafruit Unified Sensor** by Adafruit (dependency)
+     - **MPU6050** from I2Cdevlib by Jeff Rowberg / Electronic Cats (provides `MPU6050.h` and `I2Cdev.h`)
+     - **Kalman Filter Library** by Kristian Lauszus (TKJ Electronics)
      - **DFRobotDFPlayerMini** by DFRobot (for MP3 module)
 
 ### Board Configuration
@@ -207,9 +209,10 @@ You can use any audio editor (Audacity, Adobe Audition, etc.) to create short so
 
 Once powered on, the eyes will:
 1. Initialize all components (watch Serial Monitor for status)
-2. Display normal eyes with random blinking and looking around
+2. Display normal eyes with random blinking (every 2–5s, sometimes a double blink) and looking around (every 1–4s)
 3. Change emotions randomly every 15 seconds
 4. Play corresponding MP3 files for each emotion
+5. When picked up after resting for 5s, react with a surprised/happy/curious/excited face
 
 ### Interactions
 
@@ -225,15 +228,19 @@ Once powered on, the eyes will:
   - While a track is playing: further rotation is ignored until playback ends or is cancelled
   - Single tap during playback: cancels the current track and returns to track selection
   - Single tap while idle in MP3 mode: exits mode
-- **Long press (2s)**: Enters volume control mode — rotate 15° right = volume up, left = volume down; plays entry sound (`03/003.mp3`)
+- **Long press (2s, then release)**: Enters volume control mode — rotate 7° right = volume up, left = volume down (steps of 2 on the 0–30 scale); plays entry sound (`03/003.mp3`)
   - Each volume step plays a test tone (`03/004.mp3`) at the new volume level
   - Single tap exits volume mode
 - Both modes auto-exit after 45 seconds of no rotation
+- After a track finishes (or a shake stops it), MP3 mode exits back to the eyes
+- **Very long press (4s, while held)**: Manual sleep — sleepy eyes + sleep sound (`03/001.mp3`), display off, then deep sleep
 
 **Power Management:**
 - After 30 seconds of no motion: Switches to sleepy eyes
-- After 60 seconds total: Enters deep sleep mode
-- Wake from sleep: Shake the device (MPU6050 motion interrupt)
+- After 60 seconds total: Enters deep sleep mode (sleepy eyes for 2s, display off, sleep 5s later)
+- Moving, shaking or touching before the chip sleeps cancels it and the eyes wake up with a double blink
+- A track playing in MP3 mode counts as activity, so the device never sleeps mid-song
+- Wake from deep sleep: Shake the device (MPU6050 motion interrupt) or touch the TTP223
 
 ### Serial Monitor Commands
 
@@ -269,14 +276,13 @@ The Serial Monitor (115200 baud) displays:
 - Check INT pin connection to GPIO2
 
 **Problem:** Too sensitive or not sensitive enough
-- Adjust `_shakeThreshold` in `MotionManager.h` (default: 1.5g)
-- Adjust `_motionThreshold` in `MotionManager.h` (default: 0.3g)
-- Modify tap detection thresholds in `detectTap()` function
+- Adjust `_shakeThreshold` in `MotionManager.h` (default: 0.8g spike above the smoothed baseline)
+- Adjust `_motionThreshold` in `MotionManager.h` (default: 0.12g deviation from the ~1g gravity baseline)
+- Adjust `_gyroMotionThreshold` in `MotionManager.h` (default: 15°/s of rotation)
 
 **Problem:** False tap detections
-- Increase `TAP_THRESHOLD` in `MotionManager.h` (default: 12.0)
-- Increase `TAP_DURATION` for longer tap window
-- Check for vibrations from speaker affecting sensor
+- Taps come from the TTP223 touch sensor; adjust `_touchDebounceTime` / `_longPressThreshold` in `TouchSensorManager.h`
+- Check the TTP223 is not picking up the speaker cable or a nearby hand
 
 ### Audio Issues
 
@@ -345,6 +351,7 @@ _randomChangeInterval(15000)  // Change from 15000ms (15s) to desired value
 ```cpp
 face->Blink.MinBlinkInterval = 2000;  // Minimum time between blinks (ms)
 face->Blink.MaxBlinkInterval = 5000;  // Maximum time between blinks (ms)
+face->Blink.DoubleBlinkChance = 20;   // % of blinks that are a double blink
 ```
 
 **Look Timing** (`mariunder_eyes.ino` in setup()):
@@ -359,9 +366,16 @@ _sleepyTimeout(30000)      // Time until sleepy mode (ms)
 _deepSleepTimeout(60000)   // Time until deep sleep (ms)
 ```
 
-**Tap Mode Duration** (`EmotionScheduler.h`):
+**MP3 / Volume Mode Timeout** (`EmotionScheduler.h`):
 ```cpp
-if (_inTapMode && (millis() - _tapModeStartTime) > 5000)  // Change 5000ms to desired
+_rotateModeTimeout(45000)   // Auto-exit after this long without rotation (ms)
+```
+
+**Eye Look & Feel** (`mariunder_eyes.ino` in setup()):
+```cpp
+face->Sparkle = true;                     // highlight dot in each eye
+face->Expression.SetTransitionTime(400);  // emotion morph time (ms)
+face->Inertia.Sensitivity = 2.5f;         // how strongly eyes swing on rotation
 ```
 
 ### Modifying Emotions
@@ -391,8 +405,10 @@ mariunder_eyes/
 ├── EyePresets.h                # Predefined emotion configurations
 ├── Eye.h                       # Individual eye class
 ├── EyeDrawer.h                 # OLED rendering engine
-├── BlinkAssistant.h            # Automatic blinking
-├── LookAssistant.h             # Eye movement/gaze control
+├── BlinkAssistant.h            # Automatic blinking (random interval, double blinks)
+├── LookAssistant.h             # Eye movement/gaze control and gaze sequences
+├── InertiaAssistant.h          # Gyro-driven eye inertia
+├── TouchSensorManager.h        # TTP223 tap / long press / very long press
 ├── FaceExpression.h            # Smooth emotion transitions
 ├── FaceBehavior.h              # Random behavior/emotion selection
 ├── Face.h                      # Main face controller
@@ -408,7 +424,7 @@ mariunder_eyes/
 This project is based on and adapted from:
 - **esp32-eyes** GitHub project - Parametric eye animation system
 - **U8g2** library by olikraus - Monochrome OLED graphics
-- **Adafruit MPU6050** library - Motion sensor support
+- **I2Cdevlib MPU6050** and **Kalman Filter Library** - Motion sensor support
 - **DFRobotDFPlayerMini** library - MP3 playback
 
 ## License
