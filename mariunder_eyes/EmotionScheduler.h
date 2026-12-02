@@ -54,7 +54,9 @@ public:
         _transitionBuzzEndTime(0),
         _needRotationReset(false),
         _shownSleepy(false),
-        _lastSleepWaitLog(0)
+        _lastSleepWaitLog(0),
+        _pickupPending(false),
+        _pickupDueTime(0)
     {}
 
     void begin(Face* face, AudioManager* audio, PowerManager* power) {
@@ -217,13 +219,25 @@ public:
         bool canReact = _rotateMode == ROTATE_MODE_NONE && !_isInShakenMode &&
                         _powerManager != nullptr && _powerManager->getState() == POWER_ACTIVE;
 
+        // Fire a queued pick-up reaction once its short wait is over - unless a shake
+        // (handleShake() cancels it) or something else has taken over the face meanwhile
+        if (_pickupPending && (int32_t)(now - _pickupDueTime) >= 0) {
+            _pickupPending = false;
+            if (canReact) {
+                Serial.println("Picked up after 5s idle - reacting");
+                changeEmotionPickedUp();
+                _randomChangeTimer.restart();
+            }
+        }
+
         if (isCurrentlyMoving) {
             // Motion detected - check if we're ready to trigger emotion change
             if (_readyForMotionTrigger && !_wasMoving && canReact) {
-                // Picked up after resting - react with a curious/happy look
-                Serial.println("Motion detected after 5s idle - reacting");
-                changeEmotionPickedUp();
-                _randomChangeTimer.restart();
+                // Picked up after resting. The start of a shake looks exactly like this, so
+                // wait briefly: if it turns into a shake, the shake reaction plays instead of
+                // this one starting and immediately being cut off.
+                _pickupPending = true;
+                _pickupDueTime = now + PICKUP_REACTION_DELAY_MS;
             }
             if (!_wasMoving) _readyForMotionTrigger = false;  // wait for next 5s idle period
             // Update last motion time when motion is detected
@@ -246,6 +260,9 @@ public:
     }
 
     void handleShake() {
+        // A shake is never a gentle pick-up: drop any queued pick-up reaction
+        _pickupPending = false;
+
         uint32_t now = millis();
         if (now - _lastShakeTime < _shakeCooldown) {
             return;
@@ -258,11 +275,15 @@ public:
         FaceEmotions shakeEmotions[] = {ANGRY, FURIOUS};
         FaceEmotions emotion = shakeEmotions[random(0, 2)];
 
+        // Enter shaken mode first (hold angry and buzz until the MP3 finishes). Doing it
+        // before changeEmotionTo() stops that from adding its random glitch buzz, and
+        // clearing the glitch flag stops a leftover one from wiping the eyes' idle
+        // variation once the shake is over.
+        _isInShakenMode = true;
+        _transitionBuzzActive = false;
+
         changeEmotionTo(emotion);
         _audioManager->playFolderFile(3, 5);  // Dedicated shake sound (03/005.mp3), distinct from folder 01 emotion sounds
-
-        // Enter shaken mode: hold angry and apply buzzing until the MP3 finishes
-        _isInShakenMode = true;
 
         // Apply rapid horizontal vibration via Variation2 (80ms period, ±2px)
         _face->RightEye.Variation2.Values.OffsetX = 2;
@@ -667,6 +688,11 @@ private:
     bool _needRotationReset;            // Zero the rotation accumulator on next handleRotation()
     bool _shownSleepy;                  // Sleepy face shown because of power state
     uint32_t _lastSleepWaitLog;         // Throttle for "waiting for audio" log
+
+    // Pick-up reaction waits this long so the start of a shake isn't mistaken for it
+    static const uint32_t PICKUP_REACTION_DELAY_MS = 200;
+    bool _pickupPending;                // Pick-up reaction queued
+    uint32_t _pickupDueTime;            // millis() when the queued reaction fires
 
     // Static overlay rendering methods (to be used as callbacks)
     static EmotionScheduler* _instance;  // Singleton instance for static callbacks

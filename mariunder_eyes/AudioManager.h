@@ -26,9 +26,19 @@ public:
         
         delay(500);       // MP3-TF16F boot time
 
-        if (!_dfPlayer.begin(*_serial)) {
+        // Per-command acknowledgements (ACKs) are turned off. With ACKs on, the library
+        // blocks before every command until the previous one is acknowledged - and its
+        // wait loop only ends on its 500ms timeout, freezing the eyes and delaying sounds
+        // (stop+play took ~0.5s, a volume step ~1s). "Track finished" and error
+        // notifications are still sent without ACKs.
+        // With ACKs off begin() always returns true, so check for the module ourselves:
+        // after its reset it reports which storage is online.
+        _dfPlayer.begin(*_serial, /*isACK=*/false, /*doReset=*/true);
+        uint8_t status = _dfPlayer.readType();
+        if (status != DFPlayerCardOnline && status != DFPlayerUSBOnline &&
+            status != DFPlayerCardUSBOnline) {
             Serial.println("Failed to initialize DFPlayer!");
-            Serial.println("Check connections:");
+            Serial.println("Check connections and that a microSD card is inserted:");
             Serial.println("- RX (module) -> GPIO7 (ESP32)");
             Serial.println("- TX (module) -> GPIO6 (ESP32)");
             return false;
@@ -50,18 +60,21 @@ public:
     void update() {
         if (!_isInitialized) return;
 
-        if (_isPlaying) {
-            // Primary: listen for the DFPlayer "play finished" notification
-            if (_dfPlayer.available()) {
-                uint8_t type = _dfPlayer.readType();
-                // Ignore stale notifications that arrive right after a new play command
-                // (e.g. the "finished" of the track we just interrupted)
-                if ((type == DFPlayerPlayFinished || type == DFPlayerError) &&
-                    millis() - _playbackStartTime > 150) {
-                    _isPlaying = false;
-                    return;
-                }
+        // Always read the module's messages, even when idle, so leftovers (the DFPlayer often
+        // sends "finished" twice) don't sit in the buffer and get mistaken for the end of
+        // the next sound
+        if (_dfPlayer.available()) {
+            uint8_t type = _dfPlayer.readType();
+            // While playing, "finished"/error ends playback. Ignore ones arriving right after
+            // a new play command (e.g. the "finished" of the track we just interrupted).
+            if (_isPlaying && (type == DFPlayerPlayFinished || type == DFPlayerError) &&
+                millis() - _playbackStartTime > 150) {
+                _isPlaying = false;
+                return;
             }
+        }
+
+        if (_isPlaying) {
             // Fallback timeout in case the notification is missed. Short sounds use 10s;
             // user tracks (folder 02) pass a much longer limit so they aren't cut off.
             if (millis() - _playbackStartTime > _maxPlaybackDuration) {
