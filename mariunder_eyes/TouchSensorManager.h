@@ -12,7 +12,8 @@ public:
         NONE = 0,
         SINGLE_TAP = 1,
         LONG_PRESS = 2,
-        VERY_LONG_PRESS = 3      // 4s continuous press → manual deep sleep
+        VERY_LONG_PRESS = 3,     // 4s continuous press → manual deep sleep
+        PAT = 4                  // released after 0.6–2s → "pat on the head"
     };
 
     TouchSensorManager() :
@@ -24,6 +25,7 @@ public:
         _longPressTriggered(false),
         _veryLongPressTriggered(false),
         _touchDebounceTime(50),          // 50ms debounce
+        _patThreshold(600),              // 0.6s press → pat (on release)
         _longPressThreshold(2000),       // 2s press → long press (on release)
         _veryLongPressThreshold(4000)    // 4s press → very long press (while held)
     {}
@@ -63,8 +65,12 @@ public:
                             _tapEvent = LONG_PRESS;
                             _longPressTriggered = true;
                             Serial.println("Long press detected!");
+                        } else if (!_longPressTriggered && pressDuration >= _patThreshold) {
+                            // Released between 0.6s and 2s → pat
+                            _tapEvent = PAT;
+                            Serial.println("Pat detected!");
                         } else if (!_longPressTriggered) {
-                            // Released before 2s → single tap
+                            // Released before 0.6s → single tap
                             _tapEvent = SINGLE_TAP;
                             Serial.println("Single tap detected!");
                         }
@@ -98,6 +104,16 @@ public:
         return digitalRead(TOUCH_SENSOR_PIN) == HIGH;
     }
 
+    // Debounced "finger is on the pad" state and how long it has been held (ms).
+    // Used for on-screen feedback while holding (squint, 2s cue, 4s sleep hint).
+    bool isPressed() const {
+        return _isInitialized && _pressStartTime > 0;
+    }
+
+    uint32_t getPressDuration() const {
+        return isPressed() ? millis() - _pressStartTime : 0;
+    }
+
 private:
     bool _isInitialized;
     TapType _tapEvent;
@@ -107,6 +123,7 @@ private:
     bool _longPressTriggered;           // True if long press threshold passed for this press
     bool _veryLongPressTriggered;       // True if very long press (4s) already fired
     uint32_t _touchDebounceTime;
+    uint32_t _patThreshold;             // Min duration for a pat (600ms), fires on release
     uint32_t _longPressThreshold;       // Duration for long press (2000ms), fires on release
     uint32_t _veryLongPressThreshold;   // Duration for very long press (4000ms), fires while held
 };

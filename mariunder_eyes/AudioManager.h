@@ -151,6 +151,18 @@ public:
         delay(20);  // DFPlayer needs a short gap before the next command
     }
 
+    // Put the module into its low-power standby before the ESP32 deep sleeps.
+    // It is woken by the reset in begin() after the ESP32 restarts.
+    void sleep() {
+        if (!_isInitialized) return;
+        Serial.println("Putting MP3 module to sleep");
+        _dfPlayer.stop();
+        delay(30);
+        _dfPlayer.sleep();
+        delay(30);
+        _isPlaying = false;
+    }
+
     bool isPlaying() {
         return _isPlaying;
     }

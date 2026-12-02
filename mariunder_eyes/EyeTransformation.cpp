@@ -8,9 +8,15 @@ EyeTransformation::EyeTransformation() : Animation(200) {}
 
 void EyeTransformation::Update() {
     float t = Animation.GetValue();
-    // Ease-out cubic: eyes dart quickly and settle softly (reads as alive, not robotic)
-    float inv = 1.0f - t;
-    t = 1.0f - inv * inv * inv;
+    if (Overshoot > 0.0f) {
+        // Ease-out-back: dart quickly, overshoot a little, spring back (~10% at 1.7)
+        float u = t - 1.0f;
+        t = 1.0f + (Overshoot + 1.0f) * u * u * u + Overshoot * u * u;
+    } else {
+        // Ease-out cubic: dart quickly and settle softly
+        float inv = 1.0f - t;
+        t = 1.0f - inv * inv * inv;
+    }
     Current.MoveX = (Destin.MoveX - Origin.MoveX) * t + Origin.MoveX;
     Current.MoveY = (Destin.MoveY - Origin.MoveY) * t + Origin.MoveY;
     Current.ScaleX = (Destin.ScaleX - Origin.ScaleX) * t + Origin.ScaleX;

@@ -35,6 +35,7 @@ public:
 
     EyeConfig Config;
     EyeConfig* FinalConfig;
+    EyeConfig Drawn;        // FinalConfig plus face-wide modifiers, as last drawn
 
     EyeTransition Transition;
     EyeTransformation Transformation;

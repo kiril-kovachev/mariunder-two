@@ -80,6 +80,13 @@ public:
             FillRectangularTriangle(BRc_x+config->Radius_Bottom, BRc_y+config->Radius_Bottom, BLc_x-config->Radius_Bottom, BLc_y+config->Radius_Bottom, 1);
         }
 
+        // The centre box spans the widest corners, which is wider than the slanted top
+        // when the bottom radius is smaller than the top one (e.g. angry: 3 vs 1). On the
+        // low side of the slant it then sticks up past the slope as a thin sliver. Clear
+        // above the low top corner; its rounded corner is drawn just below.
+        if (TRc_y > min_c_y) FillRectangle(TRc_x, min_c_y, max_c_x + 1, TRc_y, 0);
+        if (TLc_y > min_c_y) FillRectangle(min_c_x, min_c_y, TLc_x, TLc_y, 0);
+
         // Draw corners (which extend "outwards" towards corner of screen from supplied coordinate values)
         if(config->Radius_Top > 0) {
             FillEllipseCorner(T_L, TLc_x, TLc_y, config->Radius_Top, config->Radius_Top, 1);
@@ -111,6 +118,8 @@ public:
     // single light source). Skipped when the eye is too small, e.g. squinting or mid-blink.
     static void DrawSparkle(int16_t centerX, int16_t centerY, const EyeConfig *config) {
         if (config->Height < 22 || config->Width < 22) return;
+        // Steeply slanted lids (angry/sad) would cut through the highlight - skip it
+        if (config->Slope_Top > 0.25f || config->Slope_Top < -0.25f) return;
         int32_t r = config->Width / 10;
         if (r < 2) r = 2;
         if (r > 4) r = 4;
@@ -122,6 +131,38 @@ public:
         int32_t sx = x - r - 2, sy = y + r + 2;   // tiny secondary glint
         if (sx >= 1 && sy < DISPLAY_HEIGHT - 1) u8g2->drawDisc(sx, sy, 1);
         u8g2->setDrawColor(1);
+    }
+
+    // Dizzy "@ @" eyes: a spinning 2.5-turn spiral. The two eyes spin in mirror image.
+    static void DrawDizzy(int16_t centerX, int16_t centerY, const EyeConfig *config,
+                          uint32_t elapsedMs, bool mirrored) {
+        const float R = 15.0f;                    // outer radius (px)
+        const float TURNS_RAD = 5.0f * (float)PI; // 2.5 turns
+        float spin = (float)(elapsedMs % 700) / 700.0f * 2.0f * (float)PI;  // 1 rev / 0.7s
+        float dir = mirrored ? -1.0f : 1.0f;
+        int32_t cx = centerX + config->OffsetX;
+        int32_t cy = centerY + config->OffsetY;
+
+        int32_t px = cx, py = cy;
+        float theta = 0.0f;
+        while (theta <= TURNS_RAD) {
+            float r = R * theta / TURNS_RAD;
+            float a = dir * (theta + spin);
+            int32_t x = cx + RoundPx(r * cosf(a));
+            int32_t y = cy + RoundPx(r * sinf(a));
+            // u8g2 takes unsigned 8-bit coordinates: skip anything off-screen
+            if (x >= 0 && x < DISPLAY_WIDTH - 1 && y >= 0 && y < DISPLAY_HEIGHT &&
+                px >= 0 && px < DISPLAY_WIDTH - 1 && py >= 0 && py < DISPLAY_HEIGHT) {
+                u8g2->drawLine(px, py, x, y);
+                u8g2->drawLine(px + 1, py, x + 1, y);  // 2px thick
+            }
+            px = x; py = y;
+            // Smaller steps further out so the curve stays smooth
+            float step = 2.0f / (r > 1.0f ? r : 1.0f);
+            if (step > 0.5f) step = 0.5f;
+            if (step < 0.12f) step = 0.12f;
+            theta += step;
+        }
     }
 
     static void CutEllipse(int32_t cx, int32_t cy, int32_t rx, int32_t ry) {

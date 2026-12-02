@@ -30,6 +30,9 @@ public:
 
     RampAnimation Animation;
 
+    // Springiness of movements: 0 = plain ease-out, ~1.7 = ~10% overshoot then settle
+    float Overshoot = 1.7f;
+
     void Update();
     void Apply();
     void SetDestin(Transformation transformation);

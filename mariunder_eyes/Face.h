@@ -74,8 +74,39 @@ public:
     void GlanceUpDown();
     void LookAroundCircle();
 
+    // Squash & stretch: briefly scale both eyes (e.g. 1.12 x 0.85 = squashed "boop",
+    // 0.9 x 1.15 = surprised stretch), then spring back. Keeps the current gaze.
+    void Squash(float scaleX, float scaleY, uint16_t holdMs);
+
+    // Special eye drawings that replace the normal shape
+    enum SpecialEyesMode { EYES_NORMAL = 0, EYES_DIZZY };
+    SpecialEyesMode SpecialEyes = EYES_NORMAL;
+    uint32_t SpecialEyesStart = 0;  // millis() when the special mode began (animation phase)
+    void SetSpecialEyes(SpecialEyesMode mode);
+
+    // Happy "being petted" squint (^ ^), 0..1. The face eases towards this target.
+    float SquintTarget = 0.0f;
+    // Music pulse, 0..1, applied directly (the caller smooths it)
+    float Beat = 0.0f;
+
+    // Display brightness (SSD1306 contrast). Changes fade smoothly.
+    uint8_t NormalBrightness = 128;
+    uint8_t SleepyBrightness = 8;
+    void SetBrightness(uint8_t target);
+
+    // Start with the eyes nearly closed and open them over openMs (boot / wake-up)
+    void OpenEyes(uint16_t openMs);
+
+    // Applies squint and beat to an eye's final shape (called by Eye::Draw)
+    void ApplyModifiers(EyeConfig& config) const;
+
 protected:
     void Draw();
+
+    AsyncTimer _squashRestoreTimer;
+    float _squint = 0.0f;
+    uint8_t _brightness = 128;
+    uint8_t _brightnessTarget = 128;
 };
 
 #endif // FACE_H

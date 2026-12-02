@@ -48,7 +48,8 @@ public:
         _smoothedAccel(0.0f),
         _lastYaw(0.0f),
         _lastRotationYaw(0.0f),
-        _lastUpdateTime(0)
+        _lastUpdateTime(0),
+        _peakSpike(0.0f)
     {}
 
     bool begin() {
@@ -60,6 +61,11 @@ public:
 
         // Initialize MPU6050
         Serial.println(F("Initializing MPU6050..."));
+        // Full chip reset first: the MPU6050 keeps its registers through ESP32 deep sleep,
+        // so the low-power settings used for wake-on-motion (gyros in standby, latched
+        // interrupt) would otherwise still be active after waking
+        _mpu.reset();
+        delay(100);
         _mpu.initialize();
         
         // Verify connection
@@ -172,6 +178,12 @@ public:
         if (accelDeviation > _motionThreshold || gyroMag > _gyroMotionThreshold) {
             _lastMotionTime = now;
         }
+        // Track how hard the device is being shaken: largest recent spike above the
+        // baseline, decaying over ~0.5s
+        float spike = accelMagnitude - _smoothedAccel;
+        _peakSpike *= 0.92f;
+        if (spike > _peakSpike) _peakSpike = spike;
+
         // Update baseline after the comparison so a spike is measured against the past
         _smoothedAccel = 0.9f * _smoothedAccel + 0.1f * accelMagnitude;
 
@@ -229,6 +241,14 @@ public:
     float getGyroX() const { return _lastGyroX; }
     float getGyroY() const { return _lastGyroY; }
     float getGyroZ() const { return _lastGyroZ; }
+
+    // Tilt angles from the Kalman filter (degrees): X = roll, Y = pitch
+    float getAngleX() const { return _kalAngleX; }
+    float getAngleY() const { return _kalAngleY; }
+
+    // Largest recent acceleration spike above the gravity baseline (g), decays over ~0.5s.
+    // Used to tell a light shake from a hard one.
+    float getPeakSpike() const { return _peakSpike; }
 
     // Get accumulated rotation angle (integrated over time)
     float getAccumulatedRotation() {
@@ -296,6 +316,15 @@ public:
         _mpu.setMotionDetectionThreshold(20);   // 20 * 2mg = ~40mg
         _mpu.setMotionDetectionDuration(2);     // 2ms above threshold
         _mpu.setIntEnabled(0x40);               // motion interrupt only
+
+        // Low power while asleep: the motion interrupt only needs the accelerometer, so put
+        // the gyros (most of the chip's ~3.9mA) and temperature sensor in standby. The
+        // clock must move off the X-gyro PLL first. Undone by reset() in begin() on wake.
+        _mpu.setClockSource(MPU6050_CLOCK_INTERNAL);
+        _mpu.setStandbyXGyroEnabled(true);
+        _mpu.setStandbyYGyroEnabled(true);
+        _mpu.setStandbyZGyroEnabled(true);
+        _mpu.setTempSensorEnabled(false);
         delay(50);                              // let the high-pass filter settle
         _mpu.getIntStatus();                    // clear anything latched while settling
     }
@@ -362,6 +391,7 @@ private:
 
     // Timing
     uint32_t _lastUpdateTime;
+    float _peakSpike;          // largest recent spike above baseline (g), decaying
 };
 
 #endif // MOTION_MANAGER_H

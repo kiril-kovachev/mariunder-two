@@ -162,6 +162,10 @@ void setup() {
 
     face->Sparkle = true;  // little highlight in each eye
 
+    // Display brightness (contrast): normal, and dimmed while drowsy
+    face->NormalBrightness = 128;
+    face->SleepyBrightness = 8;
+
     // Configure inertia effect (stronger and more visible)
     face->Inertia.SetMotionManager(&motionManager);
     face->Inertia.Enabled = true;           // Enable inertia effect
@@ -169,6 +173,8 @@ void setup() {
     face->Inertia.Damping = 0.8f;           // Damping for smooth lag
     face->Inertia.MaxDisplacement = 10.0f;  // Allow a bit more movement
     face->Inertia.ReturnSpeed = 0.04f;      // Speed of return to center
+    face->Inertia.TiltGain = 0.25f;         // Eyes drift to the low side when tilted (px/deg, negative flips)
+    face->Inertia.MaxTilt = 6.0f;           // Max tilt drift (px)
 
     Serial.println("Face system OK");
 
@@ -179,28 +185,32 @@ void setup() {
 
     // ===== Emotion Scheduler Initialization =====
     Serial.println("Initializing emotion scheduler...");
-    scheduler.begin(face, &audioManager, &powerManager);
+    scheduler.begin(face, &audioManager, &powerManager, &motionManager);
     Serial.println("Emotion scheduler OK");
 
     // ===== Set Initial Emotion =====
-    Serial.println("Setting initial emotion to NORMAL");
-    face->Expression.GoTo_Normal();
+    // Start with the eyes nearly closed and let them open, like waking up
+    Serial.println("Opening eyes (NORMAL)");
+    face->OpenEyes(900);
 
     Serial.println("\n=================================");
     Serial.println("  Initialization Complete!");
     Serial.println("=================================\n");
     Serial.println("Controls:");
     Serial.println("  - Rotate device: Inertia eye movement");
-    Serial.println("  - Shake: Trigger angry emotion");
-    Serial.println("  - Single tap (touch sensor): Enter rotate mode 1");
+    Serial.println("  - Shake: Trigger angry emotion (hard shake: dizzy eyes first)");
+    Serial.println("  - Tilt: eyes drift to the low side");
+    Serial.println("  - Hold the touch sensor: eyes squint happily (being petted)");
+    Serial.println("  - Pat (release after 0.6-2s): happy reaction, improves mood");
+    Serial.println("  - Single tap (<0.6s, touch sensor): Enter rotate mode 1");
     Serial.println("    - In rotate mode 1: rotate 15 degrees to play/change MP3 file from folder 02");
     Serial.println("    - Single tap again to exit rotate mode");
     Serial.println("    - Auto-exit after 45s of no rotation");
-    Serial.println("  - Long press 2s (touch sensor): Enter rotate mode 2");
+    Serial.println("  - Long press 2s (touch sensor, eyes blink at 2s): Enter rotate mode 2");
     Serial.println("    - In rotate mode 2: rotate 7 degrees right=volume up, left=volume down");
     Serial.println("    - Single tap to exit rotate mode");
     Serial.println("    - Auto-exit after 45s of no rotation");
-    Serial.println("  - Long press 4s (touch sensor): Manual deep sleep");
+    Serial.println("  - Long press 4s (touch sensor, screen dims from 3s): Manual deep sleep");
     Serial.println("    - Eyes switch to sleepy, plays sleep sound, then enters deep sleep");
     Serial.println("    - Wake: shake device (MPU6050) or tap sensor (TTP223)");
     Serial.println("  - Shake during rotate mode: Exit rotate mode");
@@ -245,8 +255,8 @@ void loop() {
 
         uint32_t timeSinceSleepyStart = millis() - deepSleepStartTime;
 
-        // Turn off display after 2 seconds (after sleepy eyes visible)
-        if (timeSinceSleepyStart > 2000 && !displayTurnedOff) {
+        // Turn off display after 2.5 seconds (after the yawn and the eyes closing)
+        if (timeSinceSleepyStart > 2500 && !displayTurnedOff) {
             Serial.println("Turning off display...");
             u8g2_instance.setPowerSave(1);  // Turn off display
             displayTurnedOff = true;
@@ -256,6 +266,7 @@ void loop() {
         // Don't sleep while the touch pad is still held: ext1 wakes on HIGH, so the chip
         // would wake (and reboot) immediately.
         if (timeSinceSleepyStart > 7000 && !touchSensor.isTouched()) {
+            audioManager.sleep();  // MP3 module to standby (woken by its reset on boot)
             powerManager.executeDeepSleep();
             // Will not return from executeDeepSleep()
         }
@@ -297,6 +308,9 @@ void loop() {
             powerManager.resetActivity();
         }
     }
+
+    // Feedback while the touch pad is held (squint, 2s blink cue, dimming towards sleep)
+    scheduler.updateTouchHold(touchSensor.isPressed(), touchSensor.getPressDuration());
 
     // Display is off while waiting to deep sleep - nothing to render
     if (displayTurnedOff) {

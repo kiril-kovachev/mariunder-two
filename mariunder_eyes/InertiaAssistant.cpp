@@ -47,6 +47,37 @@ void InertiaAssistant::Update() {
     // Clamp delta time to prevent large jumps
     if (deltaTime > 0.1f) deltaTime = 0.1f;
 
+    // Gravity rest point: where the eyes settle given the current tilt
+    float restX = 0.0f, restY = 0.0f;
+    if (TiltGain != 0.0f) {
+        float ax = _motionManager->getAngleX();
+        float ay = _motionManager->getAngleY();
+        if (!_tiltInit) {
+            _refAngleX = ax;
+            _refAngleY = ay;
+            _tiltInit = true;
+        }
+        float dx = ax - _refAngleX, dy = ay - _refAngleY;
+        while (dx > 180.0f) dx -= 360.0f;
+        while (dx < -180.0f) dx += 360.0f;
+        while (dy > 180.0f) dy -= 360.0f;
+        while (dy < -180.0f) dy += 360.0f;
+        // Let the reference creep towards the current tilt
+        float k = deltaTime / TiltSettleSeconds;
+        if (k > 1.0f) k = 1.0f;
+        _refAngleX += dx * k;
+        _refAngleY += dy * k;
+        // Opposite sign to the rotation "lag" below: lag is the eyes staying put while the
+        // head turns; gravity is them then rolling to the low side
+        restX = constrain(dy * TiltGain, -MaxTilt, MaxTilt);
+        restY = constrain(-dx * TiltGain, -MaxTilt, MaxTilt);
+    }
+    // Slide towards the tilt position (~0.5s), separately from the rotation physics
+    float tk = deltaTime / 0.5f;
+    if (tk > 1.0f) tk = 1.0f;
+    _tiltX += (restX - _tiltX) * tk;
+    _tiltY += (restY - _tiltY) * tk;
+
     // Determine if the device is actually moving using accelerometer-based logic
     bool isMoving = _motionManager->isMoving();
 
@@ -113,8 +144,8 @@ void InertiaAssistant::Update() {
 
     // Apply to eyes via InertiaTransformation
     Transformation t;
-    t.MoveX = _positionX;
-    t.MoveY = _positionY;
+    t.MoveX = _positionX + _tiltX;
+    t.MoveY = _positionY + _tiltY;
     t.ScaleX = 1.0f;
     t.ScaleY = 1.0f;
 
@@ -157,6 +188,9 @@ void InertiaAssistant::Update() {
 }
 
 void InertiaAssistant::Reset() {
+    _tiltInit = false;
+    _tiltX = 0.0f;
+    _tiltY = 0.0f;
     _velocityX = 0;
     _velocityY = 0;
     _positionX = 0;

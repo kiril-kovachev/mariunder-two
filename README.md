@@ -6,10 +6,12 @@ An interactive animated eye display featuring 18 emotions, motion detection, aud
 
 - **18 Different Emotions**: Normal, Happy, Angry, Sad, Surprised, Sleepy, Scared, Furious, Excited, Disappointed, Confused, Curious, Bored, Worried, Annoyed, Suspicious, Skeptical, Frustrated
 - **Smooth Transitions**: Parametric eye animations with easing functions
-- **Motion Detection**: Shake detection triggers angry emotions
-- **Tap Detection**: Single tap, long press (2s) and very long press (4s, manual sleep) via TTP223 capacitive touch sensor
-- **Inertia Eyes**: Eyes lag and swing when the device is rotated (gyroscope)
-- **Cute Details**: Eye sparkle highlights, "^ ^" happy eyes, double blinks, happy/excited bounce, eased eye movement
+- **Motion Detection**: Shake detection triggers angry emotions; a hard shake makes the eyes dizzy first
+- **Touch**: Tap, pat (0.6–2s), long press (2s) and very long press (4s, manual sleep) via TTP223 capacitive touch sensor, with on-screen feedback while held
+- **Inertia & Tilt**: Eyes lag and swing when the device is rotated, and drift to the low side when it is tilted
+- **Cute Details**: Eye sparkle highlights, "^ ^" happy eyes, petting squint, double blinks, springy gaze, squash & stretch, happy/excited bounce, yawning and "Zzz" when sleepy
+- **Dancing to Music**: In MP3 mode the eyes pulse with the beat of the track
+- **Mood**: Pats and gentle handling make happy moods more likely, shaking makes grumpy ones more likely (remembered through deep sleep)
 - **Audio Synchronization**: MP3 playback for each emotion and event
 - **Power Management**: Automatic sleep after 30s idle, deep sleep after 60s
 - **Wake-on-Motion/Touch**: ESP32-C6 wakes from deep sleep on motion (MPU6050 INT) or touch (TTP223)
@@ -209,23 +211,29 @@ You can use any audio editor (Audacity, Adobe Audition, etc.) to create short so
 
 Once powered on, the eyes will:
 1. Initialize all components (watch Serial Monitor for status)
-2. Display normal eyes with random blinking (every 2–5s, sometimes a double blink) and looking around (every 1–4s)
+2. Open the eyes from closed, like waking up, then blink (every 2–5s, sometimes a double blink) and look around (every 1–4s)
 3. Change emotions randomly every 15 seconds
 4. Play corresponding MP3 files for each emotion
 5. When picked up after resting for 5s, react with a surprised/happy/curious/excited face
+6. When tilted, let the eyes drift towards the lower side (they re-centre if it stays tilted for ~20s)
 
 ### Interactions
 
 **Shake Detection:**
 - Shake the device to trigger angry/furious emotion
+- A hard shake shows dizzy spiral eyes for 1.5s first, then angry
 - Plays dedicated shake sound (`03/005.mp3`) — distinct from the regular emotion sounds in folder 01
 - Eyes buzz/vibrate for the duration of the sound; no emotion changes during playback
 - 10s cooldown between shake reactions
 - Resets power idle timer
+- Lowers the mood (more grumpy random emotions for a few minutes)
 
 **Tap (TTP223 Touch Sensor):**
-- **Single tap**: Enters MP3 mode — rotate 15° to browse and play tracks from folder 02; plays entry sound (`03/002.mp3`)
+- **While held**: the eyes squint happily ("^ ^", being petted); at 2s they blink (let go now for volume mode); from 3s the screen dims (keep holding to sleep at 4s)
+- **Pat (release after 0.6–2s)**: happy face + happy sound, raises the mood. In MP3/volume mode it counts as a single tap
+- **Single tap (under 0.6s)**: Enters MP3 mode — rotate 15° to browse and play tracks from folder 02; plays entry sound (`03/002.mp3`)
   - While a track is playing: further rotation is ignored until playback ends or is cancelled
+  - The eyes come back during playback and pulse with the music, above the waveform
   - Single tap during playback: cancels the current track and returns to track selection
   - Single tap while idle in MP3 mode: exits mode
 - **Long press (2s, then release)**: Enters volume control mode — rotate 7° right = volume up, left = volume down (steps of 2 on the 0–30 scale); plays entry sound (`03/003.mp3`)
@@ -236,8 +244,9 @@ Once powered on, the eyes will:
 - **Very long press (4s, while held)**: Manual sleep — sleepy eyes + sleep sound (`03/001.mp3`), display off, then deep sleep
 
 **Power Management:**
-- After 30 seconds of no motion: Switches to sleepy eyes
-- After 60 seconds total: Enters deep sleep mode (sleepy eyes for 2s, display off, sleep 5s later)
+- After 30 seconds of no motion: a yawn (big stretch + sleep sound), then the eyes slowly droop, the screen dims and little "Zzz" float up
+- After 60 seconds total: Enters deep sleep mode (sleepy eyes, display off after 2.5s, sleep 5s later)
+- Before deep sleep the MP3 module is put in standby and the MPU6050 gyros are switched off (only the accelerometer stays on for wake-on-motion)
 - Moving, shaking or touching before the chip sleeps cancels it and the eyes wake up with a double blink
 - A track playing in MP3 mode counts as activity, so the device never sleeps mid-song
 - Wake from deep sleep: Shake the device (MPU6050 motion interrupt) or touch the TTP223
@@ -374,16 +383,27 @@ _rotateModeTimeout(45000)   // Auto-exit after this long without rotation (ms)
 **Eye Look & Feel** (`mariunder_eyes.ino` in setup()):
 ```cpp
 face->Sparkle = true;                     // highlight dot in each eye
-face->Expression.SetTransitionTime(400);  // emotion morph time (ms)
 face->Inertia.Sensitivity = 2.5f;         // how strongly eyes swing on rotation
+face->Inertia.TiltGain = 0.25f;           // tilt drift in px per degree (negative flips it, 0 = off)
+face->Inertia.MaxTilt = 6.0f;             // max tilt drift (px)
+face->NormalBrightness = 128;             // display contrast when awake
+face->SleepyBrightness = 8;               // display contrast when drowsy
 ```
+
+**Other tuning:**
+- Emotion morph time: `transitionMs = 400` default of `changeEmotionTo()` in `EmotionScheduler.h`
+- Gaze springiness: `Overshoot` in `EyeTransformation.h` (0 = no overshoot, 1.7 = ~10%)
+- Hard-shake (dizzy) threshold: `HARD_SHAKE_G` in `EmotionScheduler.h` (default 1.3g spike; a normal shake is 0.8g)
+- Pat / long press timing: `_patThreshold` / `_longPressThreshold` in `TouchSensorManager.h`
+- Mood effects: `adjustMood()` calls in `EmotionScheduler.h`; mood weights in `FaceBehavior.h`
 
 ### Modifying Emotions
 
-Edit eye configurations in `EyePresets.h`:
-- Adjust `upperLidY`, `lowerLidY` for eye openness
-- Adjust `upperLidBend`, `lowerLidBend` for expression curves
-- Adjust `irisRadius`, `pupilRadius` for eye appearance
+Edit eye configurations in `EyePresets.h` (values are for the right eye; the left eye is mirrored):
+- `Height`, `Width` for eye size/openness; `OffsetX`, `OffsetY` to shift the eye (+Y = up)
+- `Slope_Top` for the lid angle: positive = inner corners down (angry), negative = inner corners up (sad/worried)
+- `Radius_Top`, `Radius_Bottom` for corner rounding
+- `Inverse_Radius_Bottom` to bite an arch out of the bottom (the "^ ^" happy eyes)
 
 ### Adding New Emotions
 

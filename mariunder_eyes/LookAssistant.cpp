@@ -54,6 +54,10 @@ void LookAssistant::LookAt(float x, float y) {
     t.ScaleX = 1.0f;
     t.ScaleY = 1.0f;
 
+    // Always use the normal gaze speed (a squash or bonk may have shortened it)
+    _face.LeftEye.Transformation.Animation.Interval = _face.LookTransitionTime;
+    _face.RightEye.Transformation.Animation.Interval = _face.LookTransitionTime;
+
     _face.LeftEye.Transformation.SetDestin(t);
     _face.LeftEye.Transformation.Animation.Restart();
 

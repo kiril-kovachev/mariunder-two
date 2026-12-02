@@ -59,10 +59,14 @@ public:
         _pickupDueTime(0)
     {}
 
-    void begin(Face* face, AudioManager* audio, PowerManager* power) {
+    void begin(Face* face, AudioManager* audio, PowerManager* power, MotionManager* motion = nullptr) {
         _face = face;
         _audioManager = audio;
         _powerManager = power;
+        _motion = motion;
+        _lastMoodDecay = millis();
+        Serial.print("Mood (kept through deep sleep): ");
+        Serial.println(s_mood);
 
         // Set singleton instance for static callbacks
         _instance = this;
@@ -92,6 +96,18 @@ public:
 
     void update() {
         if (_face == nullptr || _powerManager == nullptr) return;
+
+        // Woken from sleepy (motion, shake, touch): undo the sleepy look
+        if ((_shownSleepy || _yawning) && _powerManager->getState() == POWER_ACTIVE) {
+            wakeFromSleepy();
+        }
+
+        // Mood slowly drifts back to neutral (1 step / 15s)
+        if (millis() - _lastMoodDecay >= 15000) {
+            _lastMoodDecay = millis();
+            if (s_mood > 0) s_mood--;
+            else if (s_mood < 0) s_mood++;
+        }
 
         // Check rotate mode timeout (45 seconds of no rotation)
         if (_rotateMode != ROTATE_MODE_NONE) {
@@ -147,10 +163,26 @@ public:
 
         // While in shaken mode: hold angry expression until MP3 finishes, then resume normal
         if (_isInShakenMode) {
+            // A hard shake (big spike within the first 0.5s) makes the eyes dizzy for a bit
+            uint32_t sinceShake = millis() - _lastShakeTime;
+            if (!_dizzyChecked && sinceShake < 500 && _motion != nullptr &&
+                _motion->getPeakSpike() > HARD_SHAKE_G) {
+                _dizzyChecked = true;
+                Serial.println("Hard shake - dizzy!");
+                _face->SetSpecialEyes(Face::EYES_DIZZY);
+                _dizzyUntil = millis() + DIZZY_MS;
+                adjustMood(-10, "hard shake");
+            }
+            if (_face->SpecialEyes == Face::EYES_DIZZY && (int32_t)(millis() - _dizzyUntil) >= 0) {
+                _face->SetSpecialEyes(Face::EYES_NORMAL);  // recover into the angry eyes
+                _face->Squash(1.12f, 0.85f, 90);
+            }
+
             if (!_audioManager->isPlaying()) {
                 // Audio finished - clear buzz, exit shaken mode, return to normal
                 _face->RightEye.Variation2.Clear();
                 _face->LeftEye.Variation2.Clear();
+                _face->SetSpecialEyes(Face::EYES_NORMAL);
                 _isInShakenMode = false;
                 Serial.println("Shaken mode ended - returning to normal");
                 changeEmotionTo(NORMAL);
@@ -163,9 +195,9 @@ public:
         // BUT only if audio playback has completed
         PowerState powerState = _powerManager->getState();
         if (powerState == POWER_SLEEPY || powerState == POWER_DEEP_SLEEP) {
-            if (_currentEmotion != SLEEPY) {
-                // Check if audio is still playing
-                if (_audioManager != nullptr && _audioManager->isPlaying()) {
+            if (!_shownSleepy) {
+                // Wait for any sound to finish before getting sleepy
+                if (!_yawning && _audioManager != nullptr && _audioManager->isPlaying()) {
                     if (millis() - _lastSleepWaitLog > 1000) {
                         Serial.println("PowerManager wants sleepy mode, but audio is still playing - waiting...");
                         _lastSleepWaitLog = millis();
@@ -174,25 +206,27 @@ public:
                     return;
                 }
 
-                Serial.println("PowerManager in POWER_SLEEPY/POWER_DEEP_SLEEP state - forcing sleepy emotion");
-                changeEmotionTo(SLEEPY);
-                _face->LookFront();
-                _audioManager->playSleepSound();
-                _shownSleepy = true;
+                uint32_t now = millis();
+                if (!_yawning) {
+                    // Big stretch first, like a yawn...
+                    Serial.println("Getting sleepy - yawn");
+                    _yawning = true;
+                    _yawnStart = now;
+                    _face->RandomLook = false;
+                    _face->LookFront();
+                    _face->Squash(0.88f, 1.2f, 450);
+                    _audioManager->playSleepSound();
+                } else if (now - _yawnStart >= 520) {
+                    // ...then the eyelids slowly droop, the screen dims and the Zzz start
+                    Serial.println("PowerManager in POWER_SLEEPY/POWER_DEEP_SLEEP state - sleepy eyes");
+                    _yawning = false;
+                    _shownSleepy = true;
+                    changeEmotionTo(SLEEPY, 1400);
+                    _face->SetBrightness(_face->SleepyBrightness);
+                    if (_rotateMode == ROTATE_MODE_NONE) _face->OverlayCallback = staticDrawZzzOverlay;
+                }
             }
             return;  // Don't do random changes in sleepy mode
-        }
-
-        // Woken up from sleepy: open the eyes with a little double blink instead of
-        // staying drowsy (or jumping to a random mood)
-        if (_shownSleepy) {
-            _shownSleepy = false;
-            if (_currentEmotion == SLEEPY) {
-                Serial.println("Woke up from sleepy mode");
-                changeEmotionTo(NORMAL);
-                _face->DoDoubleBlink();
-            }
-            _randomChangeTimer.restart();
         }
 
         // Don't do random changes in tap mode or rotate modes
@@ -209,6 +243,7 @@ public:
 
     void handleMotion(MotionManager* motionManager) {
         if (motionManager == nullptr) return;
+        _motion = motionManager;
 
         uint32_t now = millis();
         bool isCurrentlyMoving = motionManager->isMoving();
@@ -281,6 +316,9 @@ public:
         // variation once the shake is over.
         _isInShakenMode = true;
         _transitionBuzzActive = false;
+        _dizzyChecked = false;
+        _face->SquintTarget = 0.0f;
+        adjustMood(-15, "shaken");
 
         changeEmotionTo(emotion);
         _audioManager->playFolderFile(3, 5);  // Dedicated shake sound (03/005.mp3), distinct from folder 01 emotion sounds
@@ -311,6 +349,9 @@ public:
                 _face->LeftEye.Variation2.Clear();
                 _isInShakenMode = false;
             }
+            _face->SetSpecialEyes(Face::EYES_NORMAL);
+            _face->SquintTarget = 0.0f;
+            _face->Beat = 0.0f;
 
             // Exit any rotate mode cleanly
             if (_rotateMode != ROTATE_MODE_NONE) {
@@ -330,8 +371,24 @@ public:
             return;
         }
 
-        // Trigger hit-on-head visual effect for any other tap
-        _face->HitOnHead();
+        if (tap == 4) {  // PAT (released after 0.6-2s)
+            if (_rotateMode != ROTATE_MODE_NONE) {
+                tap = 1;  // in MP3/volume mode a slightly longer press still works as a tap
+            } else {
+                Serial.println("Pat on the head - happy!");
+                adjustMood(8, "pat");
+                if (!_isInShakenMode) {
+                    changeEmotionTo(HAPPY);
+                    _audioManager->playEmotion(HAPPY);
+                }
+                _face->Squash(1.1f, 0.88f, 100);
+                _randomChangeTimer.restart();
+                return;
+            }
+        }
+
+        // Soft squash "boop" for any other tap
+        _face->Squash(1.12f, 0.85f, 90);
 
         if (tap == 2) {  // LONG_PRESS
             // Long press: enter rotate mode 2 (volume control) OR stop playback if not in rotate mode
@@ -365,6 +422,7 @@ public:
             _audioManager->stopPlayback();
             _rotateMode1Playing = false;
             _waveformFading = false;
+            _face->Beat = 0.0f;
             _face->HideEyes = true;
             _face->OverlayCallback = staticDrawRotateMode1Overlay;
             _lastRotationTime = millis();
@@ -377,6 +435,42 @@ public:
 
         _randomChangeTimer.restart();
     }
+
+    // Feedback while the touch pad is held: the eyes squint happily (being petted),
+    // blink at 2s (let go now = volume mode) and the screen dims from 3s (keep holding
+    // = sleep at 4s). Call every frame.
+    void updateTouchHold(bool pressed, uint32_t heldMs) {
+        if (_face == nullptr || _powerManager == nullptr) return;
+        bool active = _powerManager->getState() == POWER_ACTIVE;
+        bool canShow = pressed && active && _rotateMode == ROTATE_MODE_NONE && !_isInShakenMode;
+
+        if (!canShow) {
+            if (_holdActive) {
+                _holdActive = false;
+                _face->SquintTarget = 0.0f;
+                if (active) _face->SetBrightness(_face->NormalBrightness);
+            }
+            if (!pressed) _holdCueGiven = false;
+            return;
+        }
+
+        _holdActive = true;
+        float s = heldMs < 150 ? 0.0f : (heldMs - 150) / 700.0f;
+        _face->SquintTarget = s > 1.0f ? 1.0f : s;
+
+        if (!_holdCueGiven && heldMs >= 2000) {
+            _holdCueGiven = true;
+            _face->DoBlink();
+        }
+        if (heldMs >= 3000) {
+            float k = (heldMs - 3000) / 1000.0f;
+            if (k > 1.0f) k = 1.0f;
+            int b = _face->NormalBrightness - (int)((_face->NormalBrightness - _face->SleepyBrightness) * k);
+            _face->SetBrightness((uint8_t)b);
+        }
+    }
+
+    int8_t getMood() const { return s_mood; }
 
     void setTapMode(bool enabled) {
         _inTapMode = enabled;
@@ -502,6 +596,8 @@ private:
         _waveformFading = false;
         _wavePhase = 0.0f;
         _needRotationReset = true;
+        _face->Beat = 0.0f;
+        _face->SquintTarget = 0.0f;
 
         // Hide eyes and set overlay callback
         _face->HideEyes = true;
@@ -548,6 +644,8 @@ private:
         // Restore eyes and clear overlay callback
         _face->HideEyes = false;
         _face->OverlayCallback = nullptr;
+        _face->Beat = 0.0f;
+        if (_currentEmotion == SLEEPY) changeEmotionTo(NORMAL);  // left a mode we entered while drowsy
 
         // Play exit animation based on which mode we're exiting
         _exitRotateModeAnimation.Restart();
@@ -572,12 +670,12 @@ private:
     void changeEmotionRandom() {
         // Exclude SLEEPY and strong negative emotions from random changes
         FaceEmotions exclude[] = {SLEEPY, ANGRY, FURIOUS};
-        FaceEmotions newEmotion = _face->Behavior.GetRandomEmotionExcluding(exclude, 3);
+        FaceEmotions newEmotion = _face->Behavior.GetRandomEmotionExcluding(exclude, 3, s_mood);
 
         // Don't repeat the same emotion
         if (newEmotion == _currentEmotion) {
             // Try one more time
-            newEmotion = _face->Behavior.GetRandomEmotionExcluding(exclude, 3);
+            newEmotion = _face->Behavior.GetRandomEmotionExcluding(exclude, 3, s_mood);
         }
 
         changeEmotionTo(newEmotion);
@@ -590,16 +688,18 @@ private:
         int idx = random(0, 4);
         if (reactions[idx] == _currentEmotion) idx = (idx + random(1, 4)) % 4;
         FaceEmotions e = reactions[idx];
+        adjustMood(3, "picked up gently");
         changeEmotionTo(e);
         _face->DoBlink();
         _audioManager->playEmotion(e);
     }
 
-    void changeEmotionTo(FaceEmotions emotion) {
+    void changeEmotionTo(FaceEmotions emotion, uint16_t transitionMs = 400) {
         Serial.print("Changing emotion to: ");
         Serial.println(getEmotionName(emotion));
 
         _currentEmotion = emotion;
+        _face->Expression.SetTransitionTime(transitionMs);
         
         // Use GoTo_* methods based on emotion
         switch(emotion) {
@@ -623,6 +723,18 @@ private:
             case FRUSTRATED: _face->Expression.GoTo_Frustrated(); break;
         }
 
+        // Squash & stretch accents: startled emotions stretch tall, angry ones squash down
+        switch (emotion) {
+            case SURPRISED: case SCARED: case EXCITED:
+                _face->Squash(0.9f, 1.15f, 120);
+                break;
+            case ANGRY: case FURIOUS:
+                _face->Squash(1.1f, 0.88f, 120);
+                break;
+            default:
+                break;
+        }
+
         // Randomly fire a brief glitch buzz on emotion change (~25% chance)
         // Skip for SLEEPY and while shaken mode is managing Variation2
         if (emotion != SLEEPY && !_isInShakenMode && random(0, 4) == 0) {
@@ -639,9 +751,41 @@ private:
         }
     }
 
+    // Undo the sleepy look: brightness, Zzz, gaze; open the eyes unless something else
+    // (a shake, MP3/volume mode) owns the face right now
+    void wakeFromSleepy() {
+        bool sleepyFace = _currentEmotion == SLEEPY || _yawning;
+        Serial.println("Woke up from sleepy mode");
+        _shownSleepy = false;
+        _yawning = false;
+        _face->RandomLook = true;
+        _face->SetBrightness(_face->NormalBrightness);
+        if (_face->OverlayCallback == staticDrawZzzOverlay) _face->OverlayCallback = nullptr;
+        if (sleepyFace && !_isInShakenMode && _rotateMode == ROTATE_MODE_NONE) {
+            changeEmotionTo(NORMAL, 700);
+            _face->DoDoubleBlink();
+        }
+        _randomChangeTimer.restart();
+    }
+
+    void adjustMood(int delta, const char* why) {
+        int m = (int)s_mood + delta;
+        if (m > 100) m = 100;
+        if (m < -100) m = -100;
+        s_mood = (int8_t)m;
+        Serial.print("Mood ");
+        Serial.print(delta > 0 ? "+" : "");
+        Serial.print(delta);
+        Serial.print(" (");
+        Serial.print(why);
+        Serial.print(") -> ");
+        Serial.println(s_mood);
+    }
+
     Face* _face;
     AudioManager* _audioManager;
     PowerManager* _powerManager;
+    MotionManager* _motion = nullptr;
 
     FaceEmotions _currentEmotion;
     bool _inTapMode;
@@ -693,6 +837,29 @@ private:
     static const uint32_t PICKUP_REACTION_DELAY_MS = 200;
     bool _pickupPending;                // Pick-up reaction queued
     uint32_t _pickupDueTime;            // millis() when the queued reaction fires
+
+    // Hard shake -> dizzy eyes
+    static constexpr float HARD_SHAKE_G = 1.3f;   // spike above baseline (g) counted as hard (normal shake: 0.8g; sensor range is +-2g)
+    static const uint32_t DIZZY_MS = 1500;
+    bool _dizzyChecked = false;
+    uint32_t _dizzyUntil = 0;
+
+    // Sleepy sequence
+    bool _yawning = false;
+    uint32_t _yawnStart = 0;
+
+    // Touch-hold feedback
+    bool _holdActive = false;
+    bool _holdCueGiven = false;
+
+    // Mood (-100..100). Kept in RTC memory so it survives deep sleep (reset on power-off).
+    static int8_t s_mood;
+    uint32_t _lastMoodDecay = 0;
+
+    // Music pulse envelope (from the audio waveform ADC)
+    float _levelMax = 60.0f;
+    float _envFast = 0.0f;
+    float _envSlow = 0.0f;
 
     // Static overlay rendering methods (to be used as callbacks)
     static EmotionScheduler* _instance;  // Singleton instance for static callbacks
@@ -810,6 +977,20 @@ private:
         }
         // Noise floor: below 30 ADC counts (~25mV) treat as silence and show flat line
         if (peak < 30) peak = 0;
+
+        // Eyes pulse with the music: compare a fast envelope of the level to a slow one,
+        // so the eyes hop on beats/onsets rather than just sitting big when it's loud
+        float level = (float)peak;
+        _levelMax *= 0.995f;
+        if (level > _levelMax) _levelMax = level;
+        if (_levelMax < 60.0f) _levelMax = 60.0f;
+        float norm = level / _levelMax;
+        _envFast += (norm - _envFast) * (norm > _envFast ? 0.6f : 0.25f);
+        _envSlow += (norm - _envSlow) * 0.03f;
+        float beat = (_envFast - _envSlow) * 2.5f;
+        if (beat < 0.0f) beat = 0.0f;
+        beat = beat * 0.8f + _envFast * 0.2f;
+        if (beat > 1.0f) beat = 1.0f;
         // Scale divisor: map ±peak to ±amplitude pixels (avoid divide-by-zero)
         int16_t scale = (peak < 1) ? 1 : peak;
 
@@ -823,6 +1004,7 @@ private:
             if (fadeScale < 0.0f) fadeScale = 0.0f;
         }
         const int amplitude = (int)(maxAmplitude * fadeScale);
+        _face->Beat = beat * fadeScale;
         // Nothing to draw when fully faded — avoids a solid bottom-strip artifact
         if (amplitude == 0) return;
 
@@ -839,7 +1021,32 @@ private:
         }
     }
 
+    void drawZzzOverlay() {
+        // Little z's drifting up from the right eye while drowsy
+        extern U8G2* u8g2;
+        const uint32_t LIFE = 2400;
+        uint32_t t = millis();
+        for (int i = 0; i < 3; i++) {
+            uint32_t age = (t + i * LIFE / 3) % LIFE;
+            float p = age / (float)LIFE;  // 0..1 through the letter's life
+            int x = 100 + (int)(p * 16.0f) + (int)(2.0f * sinf(p * 9.4f));
+            int y = 26 - (int)(p * 22.0f);  // baseline
+            if (p < 0.5f) {
+                u8g2->setFont(u8g2_font_5x8_tr);
+                u8g2->drawStr(x, y, "z");
+            } else {
+                u8g2->setFont(u8g2_font_6x10_tr);
+                u8g2->drawStr(x, y, "Z");
+            }
+        }
+        u8g2->setFont(u8g2_font_ncenB08_tr);
+    }
+
     // Static wrappers for callbacks
+    static void staticDrawZzzOverlay() {
+        if (_instance) _instance->drawZzzOverlay();
+    }
+
     static void staticDrawRotateMode1Overlay() {
         if (_instance) _instance->drawRotateMode1Overlay();
     }

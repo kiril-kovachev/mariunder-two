@@ -25,6 +25,12 @@ public:
     float MaxDisplacement = 8.0f;           // Maximum eye displacement in pixels
     float ReturnSpeed = 0.05f;              // Speed of returning to center when no rotation (0.01 - 0.2)
 
+    // Gravity: when tilted, the eyes drift towards the lower side. If the device stays
+    // tilted they slowly settle back to the centre (so a slanted desk isn't "sideways").
+    float TiltGain = 0.25f;                 // px per degree of tilt (negative flips direction, 0 = off)
+    float MaxTilt = 6.0f;                   // max drift from tilt (px)
+    float TiltSettleSeconds = 20.0f;        // how long until a held tilt counts as level
+
     void SetMotionManager(MotionManager* motionManager);
     void Update();
     void Reset();
@@ -44,6 +50,13 @@ protected:
     float _lastGyroY;
     float _lastGyroZ;
     uint32_t _lastUpdateTime;
+
+    // Tilt reference ("level") angles, slowly adapted
+    float _refAngleX = 0.0f;
+    float _refAngleY = 0.0f;
+    bool _tiltInit = false;
+    float _tiltX = 0.0f;   // current (smoothed) tilt offset, px
+    float _tiltY = 0.0f;
 
     // For preventing log spam
     float _lastLoggedPositionMag;  // Last logged position magnitude

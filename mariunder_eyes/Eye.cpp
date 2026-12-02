@@ -12,6 +12,7 @@ Eye::Eye(Face& face) : _face(face) {
     
     // Set short animation interval for inertia transformation (50ms for quick response)
     InertiaTransformation.Animation.Interval = 50;
+    InertiaTransformation.Overshoot = 0.0f;  // inertia runs its own physics
     
     Variation1.Animation._t0 = 200;
     Variation1.Animation._t1 = 200;
@@ -49,7 +50,14 @@ void Eye::Update() {
 
 void Eye::Draw() {
     Update();
-    EyeDrawer::Draw(CenterX, CenterY, FinalConfig);
+    // Final face-wide touches (petting squint, music pulse) on a copy of the shape
+    Drawn = *FinalConfig;
+    _face.ApplyModifiers(Drawn);
+    if (_face.SpecialEyes == Face::EYES_DIZZY) {
+        EyeDrawer::DrawDizzy(CenterX, CenterY, &Drawn, millis() - _face.SpecialEyesStart, IsMirrored);
+    } else {
+        EyeDrawer::Draw(CenterX, CenterY, &Drawn);
+    }
 }
 
 // Convert a preset (written for the right eye, +Y = up) into this eye's screen space:
