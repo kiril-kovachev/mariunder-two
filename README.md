@@ -156,10 +156,10 @@ SD Card Root:
 │   ├── 016.mp3           # Suspicious    (enum index 15)
 │   ├── 017.mp3           # Skeptical     (enum index 16)
 │   └── 018.mp3           # Frustrated    (enum index 17)
-├── 02/                    # User playlist (browsed in MP3 mode, single tap → rotate)
+├── 02/                    # User playlist (MP3 mode: single tap, then tilt to pick)
 │   ├── 001.mp3           # User track 1
 │   ├── 002.mp3           # User track 2
-│   └── ...               # Up to 10 tracks (001–010.mp3)
+│   └── ...               # Track count is read from the module at startup (assumes 10 if it can't)
 └── 03/                    # System sounds
     ├── 001.mp3           # Sleep transition
     ├── 002.mp3           # Enter MP3 mode (single tap)
@@ -231,15 +231,20 @@ Once powered on, the eyes will:
 **Tap (TTP223 Touch Sensor):**
 - **While held**: the eyes squint happily ("^ ^", being petted); at 2s they blink (let go now for volume mode); from 3s the screen dims (keep holding to sleep at 4s)
 - **Pat (release after 0.6–2s)**: happy face + happy sound, raises the mood. In MP3/volume mode it counts as a single tap
-- **Single tap (under 0.6s)**: Enters MP3 mode — rotate 15° to browse and play tracks from folder 02; plays entry sound (`03/002.mp3`)
-  - While a track is playing: further rotation is ignored until playback ends or is cancelled
+- **Single tap (under 0.6s)**: Enters MP3 mode to pick a track from folder 02; plays entry sound (`03/002.mp3`)
+  - The menus work like a joystick: the way you hold the device when the menu opens counts as "level". Tilt it 15° right or left for one step; keep it tilted to repeat; come back towards level for the next step
+  - A tilt meter along the bottom shows how far it is tilted: the knob moves towards the step marks, the bar fills, and the arrow at that end lights up when a step happens
+  - The selected track is shown large in the middle with the previous/next track numbers either side (what tilting left/right will pick). On opening nothing is selected: tilt right for the first track, left for the last
+  - After picking, hold the device level: a ▶ appears and the card's bottom edge fills up; the track plays when it is full (~1.2s). Tilting again cancels the countdown
+  - While a track is playing, tilting does nothing
   - The eyes come back during playback and pulse with the music, above the waveform
   - Single tap during playback: cancels the current track and returns to track selection
   - Single tap while idle in MP3 mode: exits mode
-- **Long press (2s, then release)**: Enters volume control mode — rotate 7° right = volume up, left = volume down (steps of 2 on the 0–30 scale); plays entry sound (`03/003.mp3`)
+- **Long press (2s, then release)**: Enters volume control mode — tilt right = louder, left = quieter, same tilt meter as MP3 mode; plays entry sound (`03/003.mp3`)
+  - 16 levels (0–15, DFPlayer volume 0–30 in steps of 2), shown as a number, rising bars and a percentage; the changed bar blinks on each step
   - Each volume step plays a test tone (`03/004.mp3`) at the new volume level
   - Single tap exits volume mode
-- Both modes auto-exit after 45 seconds of no rotation
+- Both modes auto-exit after 45 seconds without tilting
 - After a track finishes (or a shake stops it), MP3 mode exits back to the eyes
 - **Very long press (4s, while held)**: Manual sleep — sleepy eyes + sleep sound (`03/001.mp3`), display off, then deep sleep
 
@@ -395,6 +400,7 @@ face->SleepyBrightness = 8;               // display contrast when drowsy
 - Gaze springiness: `Overshoot` in `EyeTransformation.h` (0 = no overshoot, 1.7 = ~10%)
 - Hard-shake (dizzy) threshold: `HARD_SHAKE_G` in `EmotionScheduler.h` (default 1.3g spike; a normal shake is 0.8g)
 - Pat / long press timing: `_patThreshold` / `_longPressThreshold` in `TouchSensorManager.h`
+- MP3 / volume menus (`EmotionScheduler.h`): `TILT_STEP_DEG` (15°), `TILT_REARM_DEG` (7°), `TILT_FIRST_REPEAT_MS` / `TRACK_REPEAT_MS` / `VOLUME_REPEAT_MS` (hold-to-repeat), `PLAY_DELAY_MS` (countdown before a picked track plays)
 - Mood effects: `adjustMood()` calls in `EmotionScheduler.h`; mood weights in `FaceBehavior.h`
 
 ### Modifying Emotions
@@ -425,6 +431,7 @@ mariunder_eyes/
 ├── EyePresets.h                # Predefined emotion configurations
 ├── Eye.h                       # Individual eye class
 ├── EyeDrawer.h                 # OLED rendering engine
+├── MenuDrawer.h                # MP3 picker / volume screens and the tilt meter
 ├── BlinkAssistant.h            # Automatic blinking (random interval, double blinks)
 ├── LookAssistant.h             # Eye movement/gaze control and gaze sequences
 ├── InertiaAssistant.h          # Gyro-driven eye inertia

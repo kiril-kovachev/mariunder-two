@@ -8,6 +8,7 @@
 #include "AsyncTimer.h"
 #include "Animations.h"
 #include "FaceEmotions.hpp"
+#include "MenuDrawer.h"
 
 // Manages emotion changes and audio synchronization
 class EmotionScheduler {
@@ -31,22 +32,16 @@ public:
         _motionIdleThreshold(5000),  // 5 seconds of no motion
         _readyForMotionTrigger(false),
         _wasMoving(false),
-        _currentFolderFile(1),
         _lastRotationCheck(0),
         _rotateModeStartTime(0),
         _lastRotationTime(0),
         _rotateModeTimeout(45000),   // 45 seconds timeout
         _enterRotateModeAnimation(200),  // 200ms animation
         _exitRotateModeAnimation(200),
-        _pulsePhase(0.0f),
-        _canSelectNextMp3(false),
         _lastShakeTime(0),
         _shakeCooldown(10000),       // 10s cooldown between shake reactions
         _isInShakenMode(false),
         _rotateMode1Playing(false),
-        _rotate1Pending(false),
-        _pendingStartTime(0),
-        _pendingPulsePeriod(500),       // 500ms per confirmation pulse
         _wavePhase(0.0f),
         _waveformFading(false),
         _waveformFadeStartTime(0),
@@ -128,22 +123,10 @@ public:
                 }
                 return;  // Don't time out while playing or fading
             }
-            // Auto-play after 2 pulse confirmation
-            if (_rotate1Pending) {
-                uint32_t pendingElapsed = millis() - _pendingStartTime;
-                if (pendingElapsed >= _pendingPulsePeriod * 2) {
-                    _rotate1Pending = false;
-                    _audioManager->stopPlayback();
-                    _audioManager->playFolderFile(2, _currentFolderFile, AudioManager::LONG_TRACK_TIMEOUT);
-                    _rotateMode1Playing = true;
-                    _wavePhase = 0.0f;
-                    _face->HideEyes = false;
-                    _face->OverlayCallback = staticDrawPlaybackOverlay;
-                    Serial.print("Auto-playing file ");
-                    Serial.print(_currentFolderFile);
-                    Serial.println(" after 2-pulse confirm");
-                    _lastRotationTime = millis();
-                }
+            // MP3 picker: play the chosen track once the countdown bar is full
+            if (_rotateMode == ROTATE_MODE_1 && _selTrack > 0 && _countdownStart != 0 &&
+                millis() - _countdownStart >= PLAY_DELAY_MS) {
+                startSelectedTrack();
                 return;
             }
             uint32_t now = millis();
@@ -426,7 +409,8 @@ public:
             _face->HideEyes = true;
             _face->OverlayCallback = staticDrawRotateMode1Overlay;
             _lastRotationTime = millis();
-            _canSelectNextMp3 = false;
+            _countdownStart = 0;      // no auto-play until another track is picked
+            _needRotationReset = true; // "level" = however it's held now
         } else {
             // In rotate mode (idle) - exit it
             Serial.println("Single tap - exiting rotate mode");
@@ -488,111 +472,123 @@ public:
         return _rotateMode;
     }
 
-    // Handle rotation in rotate modes
+    // Menus are driven like a joystick: tilt the device left/right from where it was held
+    // when the menu opened. Tilting past TILT_STEP_DEG = one step; keep holding to repeat;
+    // come back towards level to arm the next step. The tilt meter shows all of this.
     void handleRotation(MotionManager* motionManager) {
         if (_rotateMode == ROTATE_MODE_NONE || motionManager == nullptr) {
             return;
         }
+        uint32_t now = millis();
 
-        // Start every rotate mode from zero so stale rotation from before the tap
-        // doesn't instantly skip a track / change the volume
-        if (_needRotationReset) {
-            motionManager->resetAccumulatedRotation();
-            _needRotationReset = false;
+        // Track playing: tilting does nothing (tap to go back to the picker)
+        if (_rotateMode == ROTATE_MODE_1 && _rotateMode1Playing) {
+            _lastRotationTime = now;  // don't time out mid-song
+            return;
         }
 
-        // Update rotation tracking
-        motionManager->updateRotation();
+        float angle = motionManager->getAngleX();
+        if (_needRotationReset) {
+            _tiltRef = angle;
+            _tiltArmed = true;
+            _needRotationReset = false;
+        }
+        float d = angle - _tiltRef;
+        while (d > 180.0f) d -= 360.0f;
+        while (d < -180.0f) d += 360.0f;
+        // Near level, slowly follow the hand so a drifting grip doesn't creep towards a step
+        if (fabsf(d) < TILT_REARM_DEG) _tiltRef += d * 0.01f;
+        _tilt = d;
+        if (fabsf(d) >= TILT_REARM_DEG) _lastRotationTime = now;  // being used: no timeout
 
-        // Check rotation threshold (15 degrees)
-        float accumulatedRotation = motionManager->getAccumulatedRotation();
-        float degrees = accumulatedRotation * 180.0f / PI;
+        int step = 0;
+        if (_tiltArmed) {
+            if (d >= TILT_STEP_DEG) step = 1;
+            else if (d <= -TILT_STEP_DEG) step = -1;
+            if (step != 0) {
+                _tiltArmed = false;
+                _nextRepeatTime = now + TILT_FIRST_REPEAT_MS;
+            }
+        } else if (fabsf(d) < TILT_REARM_DEG) {
+            _tiltArmed = true;  // back near level: ready for the next step
+        } else if (fabsf(d) >= TILT_STEP_DEG && (int32_t)(now - _nextRepeatTime) >= 0) {
+            step = d > 0 ? 1 : -1;  // held past the step point: auto-repeat
+            _nextRepeatTime = now + (_rotateMode == ROTATE_MODE_2 ? VOLUME_REPEAT_MS : TRACK_REPEAT_MS);
+        }
 
-        const float ROTATION_THRESHOLD = 15.0f;
-        const float VOLUME_ROTATION_THRESHOLD = 7.0f;  // More sensitive for volume control
+        if (step != 0) {
+            _lastRotationTime = now;
+            _stepFlashSide = step;
+            _stepTime = now;
+        }
 
         if (_rotateMode == ROTATE_MODE_1) {
-            // Block track changes while a track is playing
-            if (_rotateMode1Playing) {
-                // Keep resetting the timeout timer so mode doesn't expire during playback
-                _lastRotationTime = millis();
-                return;
-            }
-
-            // While in pending state, only watch for further rotation (cancel confirmation)
-            if (_rotate1Pending) {
-                if (abs(degrees) >= 5.0f) {
-                    // User kept rotating - cancel pulse, let accumulator continue toward next threshold
-                    Serial.println("Further rotation during pending - cancelling pulse, continuing selection");
-                    _rotate1Pending = false;
-                    _lastRotationTime = millis();
-                }
-                return;  // Don't check main threshold while pending
-            }
-
-            // Update visual feedback - can select next MP3 when rotation is close to threshold
-            _canSelectNextMp3 = abs(degrees) >= (ROTATION_THRESHOLD * 0.7f);  // Visual feedback at 70% threshold
-
-            // Rotate mode 1: On 15-degree rotation, advance file and enter pending confirmation
-            if (abs(degrees) >= ROTATION_THRESHOLD) {
-                _lastRotationTime = millis();
-
-                if (degrees > 0) {
-                    Serial.println("Rotate right - next MP3 file");
-                    _currentFolderFile++;
-                    if (_currentFolderFile > 10) _currentFolderFile = 1;
+            if (step != 0) {
+                int count = _audioManager->getTrackCount();
+                if (_selTrack == 0) {
+                    _selTrack = step > 0 ? 1 : count;  // first tilt: right = first, left = last
                 } else {
-                    Serial.println("Rotate left - previous MP3 file");
-                    _currentFolderFile--;
-                    if (_currentFolderFile < 1) _currentFolderFile = 10;
+                    _selTrack += step;
+                    if (_selTrack > count) _selTrack = 1;
+                    if (_selTrack < 1) _selTrack = count;
                 }
-
-                Serial.print("File selected: folder 02, file ");
-                Serial.println(_currentFolderFile);
-
-                // Reset rotation accumulator and enter 2-pulse pending state
-                motionManager->resetAccumulatedRotation();
-                _canSelectNextMp3 = false;
-                _rotate1Pending = true;
-                _pendingStartTime = millis();
-                _pulsePhase = 0.0f;
+                _slideDir = step;
+                _selectionMade = true;
+                Serial.print("Track selected: 02/");
+                Serial.println(_selTrack);
             }
-        } else if (_rotateMode == ROTATE_MODE_2) {
-            // Rotate mode 2: Change volume on 7-degree rotation (more sensitive)
-            if (abs(degrees) >= VOLUME_ROTATION_THRESHOLD) {
-                // Update last rotation time (for timeout tracking)
-                _lastRotationTime = millis();
-
-                if (degrees > 0) {
-                    // Rotate right - volume up
-                    Serial.println("Rotate right - volume up");
-                    _audioManager->increaseVolume();
-                } else {
-                    // Rotate left - volume down
-                    Serial.println("Rotate left - volume down");
-                    _audioManager->decreaseVolume();
-                }
-
-                // Play test sound at the new volume so the user can judge the level
-                _audioManager->stopPlayback();
-                _audioManager->playFolderFile(3, 4);
-
-                // Reset rotation accumulator
-                motionManager->resetAccumulatedRotation();
+            // Countdown to play runs while held level after picking a track
+            if (_selectionMade && _selTrack > 0 && fabsf(d) < TILT_REARM_DEG && step == 0) {
+                if (_countdownStart == 0) _countdownStart = now;
+            } else {
+                _countdownStart = 0;
             }
+        } else if (_rotateMode == ROTATE_MODE_2 && step != 0) {
+            int level = _audioManager->getCurrentVolume() / 2;
+            int newLevel = level + step;
+            if (newLevel < 0) newLevel = 0;
+            if (newLevel > VOLUME_LEVELS) newLevel = VOLUME_LEVELS;
+            if (newLevel != level) {
+                _audioManager->setVolume(newLevel * 2);
+                Serial.print(step > 0 ? "Volume up: " : "Volume down: ");
+                Serial.println(newLevel);
+            }
+            // Bar to blink: the one just filled (up) or just emptied (down); at a limit,
+            // blink the end bar so the "can't go further" is visible
+            _volFlashBar = step > 0 ? newLevel - 1 : newLevel;
+            if (newLevel == level) _volFlashBar = step > 0 ? VOLUME_LEVELS - 1 : 0;
+            // Test tone at the new level so the user can judge it
+            _audioManager->stopPlayback();
+            _audioManager->playFolderFile(3, 4);
         }
     }
 
 private:
+    void startSelectedTrack() {
+        _countdownStart = 0;
+        _selectionMade = false;  // replaying needs a new pick
+        _audioManager->stopPlayback();
+        _audioManager->playFolderFile(2, _selTrack, AudioManager::LONG_TRACK_TIMEOUT);
+        _rotateMode1Playing = true;
+        _wavePhase = 0.0f;
+        _face->HideEyes = false;
+        _face->OverlayCallback = staticDrawPlaybackOverlay;
+        _lastRotationTime = millis();
+        Serial.print("Playing track 02/");
+        Serial.println(_selTrack);
+    }
+
     void enterRotateMode1() {
         _rotateMode = ROTATE_MODE_1;
-        _currentFolderFile = 1;
+        _selTrack = 0;                 // nothing chosen yet: first tilt right = track 1
+        _selectionMade = false;
+        _countdownStart = 0;
+        _slideDir = 0;
+        _stepFlashSide = 0;
+        _tilt = 0.0f;
         _rotateModeStartTime = millis();
         _lastRotationTime = millis();  // Initialize rotation timer
-        _pulsePhase = 0.0f;            // Reset pulse animation
-        _canSelectNextMp3 = false;
         _rotateMode1Playing = false;   // Start in selection (idle) state
-        _rotate1Pending = false;
         _waveformFading = false;
         _wavePhase = 0.0f;
         _needRotationReset = true;
@@ -609,7 +605,9 @@ private:
         _audioManager->playFolderFile(3, 2);
 
         // Don't start playing MP3 yet - wait for rotation
-        Serial.println("Entering rotate mode 1 - rotate 15 degrees to play MP3 from folder 02");
+        Serial.print("Entering MP3 mode - tilt 15 degrees to pick a track from folder 02 (");
+        Serial.print(_audioManager->getTrackCount());
+        Serial.println(" tracks), hold level to play");
         Serial.println("Rotate mode 1 active - will timeout after 45s of no rotation");
     }
 
@@ -618,6 +616,9 @@ private:
         _rotateModeStartTime = millis();
         _lastRotationTime = millis();  // Initialize rotation timer
         _needRotationReset = true;
+        _stepFlashSide = 0;
+        _volFlashBar = -1;
+        _tilt = 0.0f;
 
         // Hide eyes and set overlay callback
         _face->HideEyes = true;
@@ -628,8 +629,8 @@ private:
         // Play mode-entry sound from folder 03, file 003
         _audioManager->playFolderFile(3, 3);
 
-        Serial.print("Rotate mode 2 active - rotate 7 degrees to change volume (current: ");
-        Serial.print(_audioManager->getCurrentVolume());
+        Serial.print("Volume mode - tilt 15 degrees right/left to change volume (current level: ");
+        Serial.print(_audioManager->getCurrentVolume() / 2);
         Serial.println(")");
         Serial.println("Will timeout after 45s of no rotation");
     }
@@ -637,7 +638,6 @@ private:
     void exitRotateMode() {
         RotateMode previousMode = _rotateMode;
         _rotateMode = ROTATE_MODE_NONE;
-        _rotate1Pending = false;
         _rotateMode1Playing = false;
         _waveformFading = false;
 
@@ -799,7 +799,6 @@ private:
     bool _wasMoving;
 
     // Rotate mode state
-    int _currentFolderFile;
     uint32_t _lastRotationCheck;
     uint32_t _rotateModeStartTime;      // When rotate mode was entered
     uint32_t _lastRotationTime;         // Last time rotation was detected
@@ -807,9 +806,29 @@ private:
     RampAnimation _enterRotateModeAnimation;
     RampAnimation _exitRotateModeAnimation;
 
-    // Overlay state for rotate modes
-    float _pulsePhase;                  // Phase for pulsating circle animation (0-TWO_PI)
-    bool _canSelectNextMp3;             // True when ready to select next MP3
+    // Tilt "joystick" for the MP3 and volume menus
+    static constexpr float TILT_STEP_DEG = 15.0f;   // tilt for one step
+    static constexpr float TILT_REARM_DEG = 7.0f;   // back within this = level / ready again
+    static const uint32_t TILT_FIRST_REPEAT_MS = 700; // hold past the step point: repeat after...
+    static const uint32_t TRACK_REPEAT_MS = 450;     // ...then every
+    static const uint32_t VOLUME_REPEAT_MS = 300;
+    static const uint32_t PLAY_DELAY_MS = 1200;      // hold level this long to play the pick
+    static const int VOLUME_LEVELS = 15;             // DFPlayer volume 0..30 in steps of 2
+    float _tilt = 0.0f;               // current tilt vs. level (deg, + = right)
+    float _tiltRef = 0.0f;            // "level" angle
+    bool _tiltArmed = true;
+    uint32_t _nextRepeatTime = 0;
+    int _stepFlashSide = 0;           // side of the last step, for the meter highlight
+    uint32_t _stepTime = 0;
+
+    // MP3 picker
+    int _selTrack = 0;                // 0 = nothing picked yet
+    bool _selectionMade = false;      // a track was picked since entering / last play
+    uint32_t _countdownStart = 0;     // 0 = not counting down
+    int _slideDir = 0;                // carousel slide direction of the last step
+
+    // Volume screen
+    int _volFlashBar = -1;
 
     // Shake handling
     uint32_t _lastShakeTime;            // Last time a shake was handled
@@ -818,9 +837,6 @@ private:
 
     // Rotate mode 1 playback state
     bool _rotateMode1Playing;           // True while a folder-02 track is playing
-    bool _rotate1Pending;               // True while showing 2-pulse confirmation before playing
-    uint32_t _pendingStartTime;         // When pending state started
-    uint32_t _pendingPulsePeriod;       // Duration of each confirmation pulse (ms)
     float _wavePhase;                   // Phase for scrolling wave animation during playback
     bool _waveformFading;               // True during waveform fade-out after playback ends
     uint32_t _waveformFadeStartTime;    // Timestamp when fade-out started
@@ -829,7 +845,7 @@ private:
     bool _transitionBuzzActive;         // True while a transition buzz is running
     uint32_t _transitionBuzzEndTime;    // millis() when buzz should be cleared
 
-    bool _needRotationReset;            // Zero the rotation accumulator on next handleRotation()
+    bool _needRotationReset;            // Take the current angle as "level" on next handleRotation()
     bool _shownSleepy;                  // Sleepy face shown because of power state
     uint32_t _lastSleepWaitLog;         // Throttle for "waiting for audio" log
 
@@ -865,98 +881,52 @@ private:
     static EmotionScheduler* _instance;  // Singleton instance for static callbacks
 
     void drawRotateMode1Overlay() {
-        // Draw pulsating filled circle for rotate mode 1 (centered)
-        extern U8G2* u8g2;
+        // MP3 picker: header, track carousel with countdown, tilt meter
+        uint32_t now = millis();
+        int count = _audioManager->getTrackCount();
+        char right[12];
+        if (_selTrack > 0) snprintf(right, sizeof(right), "%d/%d", _selTrack, count);
+        else snprintf(right, sizeof(right), "%d songs", count);
+        MenuDrawer::NoteIcon(2, 0);
+        MenuDrawer::Header("MUSIC", right);
 
-        int centerX = 64;
-        int centerY = 32;
+        float slideT = (now - _stepTime) / 180.0f;
+        if (slideT > 1.0f) slideT = 1.0f;
+        float countdown = -1.0f;
+        if (_countdownStart != 0) countdown = (now - _countdownStart) / (float)PLAY_DELAY_MS;
+        MenuDrawer::TrackPicker(_selTrack, count, _slideDir, slideT, countdown);
 
-        if (_rotate1Pending) {
-            // --- 2-pulse confirmation animation ---
-            // Each pulse: a filled disc that expands outward like a "ping"
-            uint32_t elapsed = millis() - _pendingStartTime;
-            uint32_t pulseIdx = elapsed / _pendingPulsePeriod;   // 0 = first pulse, 1 = second
-            float phase = (float)(elapsed % _pendingPulsePeriod) / (float)_pendingPulsePeriod; // 0.0–1.0
-
-            // Smooth expand → contract using half-sine (0 → max → 0)
-            float t = sin(phase * PI);
-            int expandR = (int)(t * 18.0f);  // Expands 0 → 18px (reduced so bar fits below)
-
-            // Small solid centre dot
-            u8g2->drawDisc(centerX, centerY, 4);
-
-            // Expanding ring (two concentric circles for thickness)
-            if (expandR > 5) {
-                u8g2->drawCircle(centerX, centerY, expandR);
-                u8g2->drawCircle(centerX, centerY, expandR - 1);
-            }
-
-            // Animated progress bar at bottom — fills over the full 2-pulse duration
-            const int BAR_X = 10, BAR_Y = 56, BAR_W = 108, BAR_H = 5;
-            float progress = (float)elapsed / (float)(_pendingPulsePeriod * 2);
-            if (progress > 1.0f) progress = 1.0f;
-            int fillPx = (int)((BAR_W - 2) * progress);
-
-            u8g2->drawFrame(BAR_X, BAR_Y, BAR_W, BAR_H);
-            if (fillPx > 0) {
-                u8g2->drawBox(BAR_X + 1, BAR_Y + 1, fillPx, BAR_H - 2);
-            }
-            // Blinking leading-edge pixel for animated feel (~5 Hz)
-            int headX = BAR_X + 1 + fillPx;
-            if (fillPx < BAR_W - 2 && ((millis() / 100) & 1)) {
-                u8g2->drawPixel(headX, BAR_Y + BAR_H / 2);
-            }
-            return;
-        }
-
-        // --- Normal selection state ---
-        float pulseSpeed = _canSelectNextMp3 ? 0.35f : 0.15f;
-        _pulsePhase += pulseSpeed;
-        if (_pulsePhase > TWO_PI) _pulsePhase -= TWO_PI;
-
-        float baseRadius = _canSelectNextMp3 ? 14.0f : 8.0f;
-        float pulse = sin(_pulsePhase) * 0.5f + 0.5f;  // 0.0 to 1.0
-        int radius = (int)(baseRadius + pulse * 5.0f);
-
-        u8g2->drawDisc(centerX, centerY, radius);
-
-        if (_canSelectNextMp3) {
-            int ringRadius = radius + 4;
-            u8g2->drawCircle(centerX, centerY, ringRadius);
-            u8g2->drawCircle(centerX, centerY, ringRadius + 1);
-        }
+        int flash = (now - _stepTime < 250) ? _stepFlashSide : 0;
+        MenuDrawer::TiltMeter(_tilt, TILT_STEP_DEG, false, flash);
     }
 
     void drawRotateMode2Overlay() {
-        // Draw volume indicator for rotate mode 2
-        extern U8G2* u8g2;
+        // Volume: header, level number + bars, tilt meter with -/+
+        uint32_t now = millis();
+        int level = _audioManager->getCurrentVolume() / 2;
+        char right[8];
+        snprintf(right, sizeof(right), "%d%%", level * 100 / VOLUME_LEVELS);
+        MenuDrawer::SpeakerIcon(1, 0, level == 0 ? 0 : (level < VOLUME_LEVELS / 2 ? 1 : 2));
+        MenuDrawer::Header("VOLUME", right, 17);
 
-        // Get current volume (0-30) and convert to 1-10 scale
-        uint8_t volume30 = _audioManager->getCurrentVolume();
-        int volumeDisplay = (volume30 * 10) / 30 + 1;  // Convert 0-30 to 1-10
-        if (volumeDisplay > 10) volumeDisplay = 10;
-        if (volumeDisplay < 1) volumeDisplay = 1;
+        bool flashing = now - _stepTime < 300;
+        bool flashOn = flashing && ((now - _stepTime) / 75) % 2 == 0;
+        MenuDrawer::Volume(level, VOLUME_LEVELS, flashing ? _volFlashBar : -1, flashOn);
 
-        // Draw volume number in center of screen
-        char volumeStr[4];
-        sprintf(volumeStr, "%d", volumeDisplay);
-
-        u8g2->setFont(u8g2_font_inb30_mn);  // Large font for numbers
-
-        // Calculate text width for centering
-        int textWidth = u8g2->getStrWidth(volumeStr);
-        int x = (128 - textWidth) / 2;
-        int y = 48;  // Centered vertically (baseline)
-
-        u8g2->drawStr(x, y, volumeStr);
-
-        // Restore default font
-        u8g2->setFont(u8g2_font_ncenB08_tr);
+        int flash = (now - _stepTime < 250) ? _stepFlashSide : 0;
+        MenuDrawer::TiltMeter(_tilt, TILT_STEP_DEG, true, flash);
     }
 
     void drawPlaybackOverlay() {
         // Show real-time audio waveform from GPIO5 (DFPlayer DAC_L, AC-coupled to ~1.65V bias)
         extern U8G2* u8g2;
+
+        // Now playing: note + track number in the top-left corner
+        char label[8];
+        snprintf(label, sizeof(label), "%d", _selTrack);
+        MenuDrawer::NoteIcon(1, 0);
+        u8g2->setFont(u8g2_font_helvB08_tr);
+        u8g2->drawStr(11, 9, label);
 
         // --- 1. Capture 128 ADC samples as fast as possible for a coherent snapshot ---
         int16_t samples[128];

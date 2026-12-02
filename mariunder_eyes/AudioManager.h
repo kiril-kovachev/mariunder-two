@@ -15,7 +15,8 @@ public:
         _isPlaying(false),
         _playbackStartTime(0),
         _maxPlaybackDuration(10000),
-        _currentVolume(25)  // Default volume
+        _currentVolume(24),  // Default volume (even: the volume menu steps by 2, 15 levels)
+        _trackCount(10)
     {}
 
     bool begin(HardwareSerial* serial) {
@@ -52,6 +53,18 @@ public:
         _dfPlayer.EQ(DFPLAYER_EQ_NORMAL); // Normal EQ
 
         delay(200);  // Allow settings to take effect
+
+        // How many tracks are in folder 02 (the MP3 picker). Not every module clone answers
+        // this query, so fall back to 10.
+        int n = _dfPlayer.readFileCountsInFolder(2);
+        if (n > 0 && n < 256) {
+            _trackCount = n;
+        } else {
+            _trackCount = 10;
+            Serial.println("Could not read track count of folder 02 - assuming 10");
+        }
+        Serial.print("Folder 02 tracks: ");
+        Serial.println(_trackCount);
 
         _isInitialized = true;
         return true;
@@ -200,6 +213,11 @@ public:
         return _currentVolume;
     }
 
+    // Number of tracks in folder 02 (read from the module at startup, 10 if unknown)
+    int getTrackCount() const {
+        return _trackCount;
+    }
+
     static const uint32_t LONG_TRACK_TIMEOUT = 15UL * 60UL * 1000UL;  // 15 min for user tracks
 
 private:
@@ -217,6 +235,7 @@ private:
     uint32_t _playbackStartTime;
     uint32_t _maxPlaybackDuration;
     uint8_t _currentVolume;
+    int _trackCount;
 };
 
 #endif // AUDIO_MANAGER_H
